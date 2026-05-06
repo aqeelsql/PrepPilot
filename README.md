@@ -1,0 +1,261 @@
+# ✈ PrepPilot — AI-Powered Interview Preparation Platform
+
+> Built by **Aqeel Tariq** & **Zarrar Gulnawab** — COMSATS University Islamabad
+> Supervisor: Dr. Nusrat Shaheen
+
+PrepPilot is a full-stack interview preparation system that blends structured practice, AI-driven question generation, and speech tooling. The backend is a Flask MVC API backed by MongoDB, while the frontend is a React 18 SPA. The system supports classic Q&A sessions, guided modes, resume-aware prompts, and live speech transcription.
+
+---
+
+## ✨ Core Features
+
+- Role-based interview sessions (software, data, PM, HR, fresh graduate)
+- JWT-secured authentication and user profile management
+- Resume upload and extraction for context-aware questions
+- AI question generation (Groq LLM) with deterministic fallback
+- Live speech-to-text streaming (Deepgram) for voice interview mode
+- Interview history, summaries, and performance insights
+- Dashboard stats and progress visualization
+
+---
+
+## 🧭 System Architecture
+
+```
+prepPilot/
+├── backend/                  # Flask + MongoDB (MVC)
+│   ├── app/
+│   │   ├── controllers/      # Business logic (C in MVC)
+│   │   ├── middleware/       # Auth middleware
+│   │   ├── models/           # MongoDB models (M in MVC)
+│   │   ├── routes/           # API routes (V/Router in MVC)
+│   │   ├── services/         # LLM, resume parser, speech tools
+│   │   ├── config.py         # Environment config
+│   │   └── extensions.py     # DB, sockets
+│   ├── run.py                # Flask entry point
+│   └── seed.py               # Seed data
+│
+└── frontend/                 # React 18 SPA
+    ├── public/
+    └── src/
+        ├── components/       # App layout, protected routes, UI helpers
+        ├── config/           # Axios base config
+        ├── context/          # Auth context and state
+        ├── pages/            # Landing, auth, dashboard, interview screens
+        └── App.js            # React Router setup
+```
+
+---
+
+## ✅ Prerequisites
+
+- **Python** 3.10+
+- **Node.js** 18+
+- **MongoDB** running locally on port 27017
+- (Optional) **Groq API key** for LLM question generation
+- (Optional) **Deepgram API key** for live speech transcription
+
+---
+
+## ⚙️ Environment Variables
+
+Create `backend/.env`:
+
+```env
+PORT=5001
+MONGO_URI=mongodb://localhost:27017/prepPilot
+JWT_SECRET=prepPilot_super_secret_jwt_key_2024
+JWT_EXPIRES_IN=7d
+FLASK_ENV=development
+FLASK_DEBUG=1
+CLIENT_URL=http://localhost:3000
+
+# LLM (optional)
+GROQ_API_KEY=
+GROQ_MODEL=llama-3.3-70b-versatile
+
+# Live transcription (optional)
+DEEPGRAM_API_KEY=
+DEEPGRAM_LIVE_MODEL=nova-2
+DEEPGRAM_LANGUAGE=en-US
+```
+
+---
+
+## 🚀 Quick Start
+
+### 1) Backend Setup (Flask)
+
+```powershell
+cd D:\FYP\UI\prepPilot_1\prepPilot\backend
+py -m pip install -r requirements.txt
+py run.py
+```
+
+API base URL: **http://localhost:5001/api**
+
+### 2) Frontend Setup (React)
+
+```powershell
+cd D:\FYP\UI\prepPilot_1\prepPilot\frontend
+npm install
+npm start
+```
+
+Web app: **http://localhost:3000**
+
+---
+
+## 🧪 Seed Data
+
+```powershell
+cd D:\FYP\UI\prepPilot_1\prepPilot\backend
+py seed.py
+```
+
+Seed login:
+
+```text
+Email: test@preppilot.com
+Password: password123
+```
+
+---
+
+## 🔐 Authentication Flow
+
+1. User registers or logs in
+2. Backend returns a JWT
+3. Frontend stores it as `prepPilot_token` in `localStorage`
+4. Protected requests include `Authorization: Bearer <token>`
+5. Token expiry defaults to **7 days** (`JWT_EXPIRES_IN`)
+
+---
+
+## 🔌 API Overview
+
+Base URL: `/api`
+
+### Auth
+
+- `POST /api/auth/register` — Register a new user
+- `POST /api/auth/login` — Login and get JWT
+- `GET /api/auth/me` — Get current user
+- `POST /api/auth/logout` — Logout (token invalidation)
+
+### User
+
+- `GET /api/user/profile` — Get profile
+- `PUT /api/user/profile` — Update profile
+- `PUT /api/user/password` — Change password
+- `PUT /api/user/change-password` — Alias for password change
+- `POST /api/user/avatar` — Upload avatar
+- `GET /api/user/resume` — Get resume
+- `POST /api/user/resume` — Upload resume
+- `DELETE /api/user/resume` — Delete resume
+- `DELETE /api/user/sessions` — Delete all sessions
+- `DELETE /api/user/account` — Delete account
+
+### Dashboard
+
+- `GET /api/dashboard/stats` — Aggregated metrics
+
+### Interview Sessions
+
+- `POST /api/interview/setup` — Create a session
+- `POST /api/interview/upload-resume` — Attach resume context
+- `PATCH /api/interview/<session_id>/mode` — Select mode
+- `GET /api/interview/<session_id>/questions` — Fetch questions
+- `POST /api/interview/<session_id>/questions/prefetch` — Prefetch next
+- `GET /api/interview/<session_id>/questions/<question_id>/audio` — TTS audio
+- `POST /api/interview/<session_id>/partial-transcript` — Save partial STT
+- `POST /api/interview/<session_id>/answer` — Submit answer
+- `POST /api/interview/<session_id>/end` — End interview
+- `GET /api/interview/<session_id>/summary` — Session summary
+- `GET /api/interview/<session_id>/report` — Full report
+
+### Voice Interview (streamed)
+
+- `POST /api/interview/start` — Start voice interview
+- `POST /api/interview/answer` — Submit voice answer
+- `POST /api/interview/end` — End voice interview
+
+### History and Insights
+
+- `GET /api/interviews` — Interview history
+- `GET /api/insights` — Weakness and strength insights
+
+### Jobs
+
+- `GET /api/jobs/roles` — Supported role list
+
+### Health
+
+- `GET /api/health` — Service health check
+
+---
+
+## 🔊 Live Transcription (WebSocket)
+
+WebSocket endpoint:
+
+```
+ws://localhost:5001/api/interview/live-transcript?token=<JWT>&sessionId=<SESSION_ID>
+```
+
+Event types:
+
+- `ready` — Stream initialized (includes sample rate)
+- `transcript` — Partial or final transcript chunk
+- `speech_started` — Speech detection
+- `utterance_end` — Utterance boundary
+- `error` — Stream error or auth failure
+
+---
+
+## 🧠 AI Question Generation
+
+The service uses Groq if `GROQ_API_KEY` is set. If missing, the backend falls back to deterministic, role-specific questions so local development still works without an API key.
+
+Quick check:
+
+```
+GET /api/interview/test-llm
+```
+
+---
+
+## 🧰 Tech Stack
+
+**Frontend**
+
+- React 18, React Router v6
+- Axios
+- Recharts
+
+**Backend**
+
+- Flask 3, Flask-Sock, Flask-CORS
+- MongoDB with PyMongo
+- JWT (PyJWT) + bcrypt
+- Groq SDK (LLM)
+- Deepgram SDK (STT)
+- PyPDF + python-docx (resume parsing)
+
+---
+
+## 🧩 Development Notes
+
+- The backend auto-loads `backend/.env` regardless of working directory.
+- CORS uses `CLIENT_URL` plus localhost defaults.
+- Voice endpoints and live transcription require valid API keys.
+- Frontend proxy is configured to `http://127.0.0.1:5001`.
+
+---
+
+## 🔮 Future Enhancements
+
+- Adaptive difficulty using performance trends
+- Multi-language support for interviews
+- Enhanced feedback rubrics and scoring
+- Real-time coaching overlays

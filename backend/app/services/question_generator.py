@@ -1,0 +1,283 @@
+import os
+import re
+
+from groq import Groq
+from dotenv import load_dotenv
+
+load_dotenv()
+
+client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+
+
+class QuestionGenerationError(RuntimeError):
+    pass
+
+
+_ROLE_HEURISTIC_KEYWORDS = {
+    "engineer",
+    "developer",
+    "analyst",
+    "scientist",
+    "manager",
+    "designer",
+    "architect",
+    "specialist",
+    "administrator",
+    "consultant",
+    "coordinator",
+    "officer",
+    "technician",
+    "lead",
+    "director",
+    "intern",
+    "trainee",
+    "assistant",
+}
+
+
+def is_valid_job_role(job_role):
+    cleaned = (job_role or "").strip()
+    if not cleaned:
+        return False
+
+    if len(cleaned) < 3 or len(cleaned) > 80:
+        return False
+
+    alpha_count = len(re.findall(r"[A-Za-z]", cleaned))
+    if alpha_count < 3:
+        return False
+
+    if re.fullmatch(r"[A-Za-z]{1,3}", cleaned):
+        return False
+
+    api_key = (os.getenv("GROQ_API_KEY") or "").strip()
+    if api_key:
+        prompt = (
+            "Decide if the input is a real job role or professional title. "
+            "Return only YES or NO.\n\n"
+            f"Input: {cleaned}"
+        )
+        try:
+            response = client.chat.completions.create(
+                model="llama-3.3-70b-versatile",
+                messages=[
+                    {"role": "system", "content": "You classify job role validity. Reply only YES or NO."},
+                    {"role": "user", "content": prompt},
+                ],
+                max_tokens=3,
+                temperature=0,
+            )
+            verdict = (response.choices[0].message.content or "").strip().lower()
+            if verdict.startswith("yes"):
+                return True
+            if verdict.startswith("no"):
+                return False
+        except Exception as exc:
+            print(f"[Question Generator] Job role validation failed: {type(exc).__name__}: {exc}")
+
+    tokens = re.findall(r"[A-Za-z]+", cleaned.lower())
+    if len(tokens) >= 2:
+        return True
+    return any(token in _ROLE_HEURISTIC_KEYWORDS for token in tokens)
+
+
+def context_used(job_description="", resume_summary=""):
+    jd = (job_description or "").strip()
+    rs = (resume_summary or "").strip()
+    if jd and rs:
+        return "job role + description + resume"
+    if jd:
+        return "job role + description"
+    if rs:
+        return "job role + resume"
+    return "job role only"
+
+
+def extract_context_keywords(job_role, job_description="", resume_summary=""):
+    """
+    Extract focused interview topics from JD and/or resume once at session creation.
+    Returns a bullet-point list of specific topics to ask questions about.
+    """
+    jd = (job_description or "").strip()[:2000]
+    rs = (resume_summary or "").strip()[:1500]
+
+    if not jd and not rs:
+        return ""
+
+    parts = []
+    if jd:
+        parts.append(f"Job Description:\n{jd}")
+    if rs:
+        parts.append(f"Candidate Resume Summary:\n{rs}")
+
+    context = "\n\n".join(parts)
+
+    prompt = f"""Extract the key topics for a {job_role} interview from the context below.
+
+{context}
+
+Identify and list as specific bullet points:
+- Technical skills and tools the role requires (from job description)
+- Specific projects, technologies, or achievements from the candidate's resume
+- Key responsibilities or competencies in the job description
+- Any skill gaps between what the role requires and what the resume shows
+
+Return 10-14 focused bullet points. Each must be specific (e.g. "REST API design with Flask" not just "APIs").
+Return ONLY the bullet list, nothing else."""
+
+    try:
+        response = client.chat.completions.create(
+            model="llama-3.3-70b-versatile",
+            messages=[
+                {
+                    "role": "system",
+                    "content": "You extract specific interview topics from job descriptions and resumes. Return only a concise bullet list."
+                },
+                {"role": "user", "content": prompt}
+            ],
+            max_tokens=300,
+            temperature=0.1
+        )
+        keywords = response.choices[0].message.content.strip()
+        print(f"[Question Generator] Keywords extracted: {len(keywords)} chars")
+        return keywords
+    except Exception as e:
+        print(f"[Question Generator] Keyword extraction failed: {type(e).__name__}: {e}")
+        # Fallback: use first lines of JD as keywords
+        lines = [line.strip() for line in (jd or rs).splitlines() if line.strip()]
+        return "\n".join(f"- {line}" for line in lines[:12])
+
+
+def generate_question(job_role, job_description, previous_questions, resume_summary="", job_keywords=""):
+
+    previous_questions = previous_questions or []
+    if previous_questions:
+        previous = "\n".join([f"{i+1}. {q}" for i, q in enumerate(previous_questions)])
+    else:
+        previous = "None"
+
+    jd = (job_description or "").strip()
+    rs = (resume_summary or "").strip()
+    kw = (job_keywords or "").strip()
+
+    # Priority: use pre-extracted keywords (most focused), then fall back to raw JD/resume
+    if kw:
+        scope = f"""You are interviewing a candidate for the {job_role} role.
+
+The following key topics have been identified from the job description and the candidate's resume:
+
+{kw}
+
+STRICT RULES:
+- Ask questions ONLY about the topics listed above
+- Pick a topic that has NOT been covered by previous questions
+- Ask about specific skills, projects, tools, or experiences from the list
+- Questions must be concrete and testable — no vague or generic questions"""
+
+    elif jd and rs:
+        scope = f"""You are interviewing a candidate for this position:
+
+Job Role: {job_role}
+
+Job Description (primary source):
+{jd}
+
+Candidate Resume:
+{rs}
+
+STRICT RULES:
+- Focus on skills and requirements from the job description
+- Personalise questions using the candidate's resume details
+- Ask about specific projects, tools, or gaps between resume and job requirements
+- Do NOT ask generic questions"""
+
+    elif jd:
+        scope = f"""You are interviewing a candidate for this position:
+
+Job Role: {job_role}
+
+Job Description:
+{jd}
+
+STRICT RULES:
+- Ask ONLY about skills and requirements listed in the job description
+- Cover technical skills, responsibilities, and competencies from the description
+- Do NOT go outside the scope of the job description"""
+
+    else:
+        scope = f"""You are interviewing a candidate for the {job_role} role.
+
+STRICT RULES:
+- Ask questions relevant to the {job_role} position
+- Cover technical skills, tools, and typical responsibilities
+- Keep questions professional and role-specific"""
+
+    prompt = f"""{scope}
+
+Questions already asked — do NOT repeat these:
+{previous}
+
+Generate exactly ONE new interview question that:
+- Is about a topic from above that has not been asked yet
+- Is a complete sentence ending with ?
+- Is concise and suitable for a spoken voice interview
+- Tests real knowledge or experience
+
+Return ONLY the question. No preamble, no numbering."""
+
+    max_retries = 3
+
+    for attempt in range(max_retries):
+        try:
+            response = client.chat.completions.create(
+                model="llama-3.3-70b-versatile",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": f"You are a strict professional interviewer for {job_role}. Return only a single complete interview question ending with ?. No extra text."
+                    },
+                    {"role": "user", "content": prompt}
+                ],
+                max_tokens=150,
+                temperature=0.7
+            )
+
+            question = response.choices[0].message.content.strip()
+            question = question.strip('"').strip("'").strip()
+
+            if not question:
+                print(f"[Question Generator] Empty on attempt {attempt + 1}, retrying...")
+                continue
+
+            if not question.endswith("?"):
+                if "?" in question:
+                    question = question[:question.rfind("?") + 1]
+                else:
+                    question = question + "?"
+
+            if len(question) < 10:
+                print(f"[Question Generator] Too short on attempt {attempt + 1}, retrying...")
+                continue
+
+            print(f"[Question Generator] Generated: {question}")
+            return question
+
+        except Exception as e:
+            print(f"[Question Generator] Error attempt {attempt + 1}: {type(e).__name__}: {e}")
+            continue
+
+    # Fallback — never block the interview
+    print("[Question Generator] All retries failed — using fallback")
+    fallbacks = [
+        f"Can you describe your most relevant experience for the {job_role} position?",
+        f"What are the key technical skills you bring to this {job_role} role?",
+        f"Describe a challenging project you worked on that relates to this role.",
+        f"What tools and technologies do you use most in your day-to-day work?",
+        f"How do you approach problem solving when you encounter a technical blocker?",
+        f"What is your experience with the core responsibilities of this position?",
+        f"How do you stay current with new developments in your field?",
+        f"Describe your workflow when you start a new project from scratch."
+    ]
+    used = len(previous_questions)
+    return fallbacks[used] if used < len(fallbacks) else \
+        f"What makes you a strong candidate for the {job_role} position?"

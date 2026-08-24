@@ -45,3 +45,8 @@ coverage/
 
 # Uploads (runtime-generated, not source)
 backend/uploads/
+
+# Self-hosted MediaPipe FaceLandmarker model + WASM runtime (~22MB binary
+# assets, fetched by frontend/scripts/fetch-vision-model.js — see its
+# comment and frontend/pages-src/lib/vision/visionConstants.js).
+frontend/public/models/

@@ -1075,6 +1075,19 @@ select:focus {
     #eef7f1;
 }
 
+.vision-preview {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 120px;
+  height: 90px;
+  border-radius: 12px;
+  object-fit: cover;
+  transform: scaleX(-1);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  z-index: 2;
+}
+
 .camera-placeholder {
   text-align: center;
 }

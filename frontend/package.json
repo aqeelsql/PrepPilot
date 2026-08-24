@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
+    "@mediapipe/tasks-vision": "^0.10.14",
     "axios": "^1.6.2",
     "next": "^14.2.5",
     "react": "^18.2.0",
@@ -13,7 +14,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "postinstall": "node scripts/fetch-vision-model.js"
   },
   "browserslist": {
     "production": [

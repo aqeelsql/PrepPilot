@@ -1,10 +1,7 @@
 import os
 
-from app import create_app
-
-app = create_app()
-
+import uvicorn
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "5001"))
-    app.run(host="0.0.0.0", port=port, debug=os.getenv("FLASK_DEBUG") == "1", threaded=True)
+    uvicorn.run("app.main:app", host="0.0.0.0", port=port, reload=os.getenv("FASTAPI_RELOAD") == "1")

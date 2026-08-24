@@ -111,7 +111,7 @@ const PerformanceReport = () => {
           </ResponsiveContainer>
         </article>
         <article className="panel">
-          <h3>Emotion Distribution (Est.)</h3>
+          <h3>Emotion Distribution{report.visionTracked ? '' : ' (Est.)'}</h3>
           <ResponsiveContainer width="100%" height={240}>
             <PieChart>
               <Pie dataKey="value" data={emotionData} outerRadius={82} label>

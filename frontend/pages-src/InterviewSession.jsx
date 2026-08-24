@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import api from '../config/api';
 import SkeletonLoader from '../components/SkeletonLoader';
 import Toast from '../components/Toast';
+import { VisionSessionTracker } from './lib/vision/visionSessionTracker';
 
 const MAX_LIVE_FEEDBACK_ITEMS = 4;
 
@@ -188,6 +189,8 @@ const InterviewSession = () => {
   const recordingMimeRef = useRef('audio/webm');
   const pendingPcmRef = useRef([]);
   const lastDeepgramLiveAtRef = useRef(0);
+  const videoRef = useRef(null);
+  const visionTrackerRef = useRef(null);
 
   const router = useRouter();
   const sessionId = sessionStorage.getItem('sessionId');
@@ -587,6 +590,40 @@ const InterviewSession = () => {
     silentGainRef.current = silentGain;
   }, [closeLiveTranscriptSocket, stopLivePcmStream]);
 
+  const stopVisionTracking = useCallback(() => {
+    if (visionTrackerRef.current) {
+      visionTrackerRef.current.stop();
+      visionTrackerRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  }, []);
+
+  // Vision nudges (gaze-away / posture-drift) render in the same "Live
+  // Coaching" panel as the speech live_feedback items, tutor mode only —
+  // the tracker itself always computes and accumulates regardless of mode
+  // (see visionSessionTracker.js), this callback just gates the UI.
+  const startVisionTracking = useCallback((stream) => {
+    if (!videoRef.current) return;
+    videoRef.current.srcObject = stream;
+    videoRef.current.play().catch(() => {});
+
+    const tracker = new VisionSessionTracker({
+      onSummary: (summary) => {
+        if (!sessionId) return;
+        api.post(`/interview/${sessionId}/vision-summary`, summary).catch(() => {});
+      },
+      onNudge: (nudge) => {
+        if (!isTutor) return;
+        const item = { id: `vision-${Date.now()}-${Math.random()}`, issue: nudge.issue, detail: nudge.detail };
+        setLiveFeedback((current) => [item, ...current].slice(0, MAX_LIVE_FEEDBACK_ITEMS));
+      },
+    });
+    visionTrackerRef.current = tracker;
+    tracker.start(videoRef.current).catch(() => {});
+  }, [isTutor, sessionId]);
+
   const stopPeriodicTranscription = useCallback(() => {
     if (partialIntervalRef.current) {
       clearInterval(partialIntervalRef.current);
@@ -741,13 +778,14 @@ const InterviewSession = () => {
       mountedRef.current = false;
       stopAllSpeech(false);
       stopLivePcmStream();
+      stopVisionTracking();
       closeLiveTranscriptSocket();
       stopPeriodicTranscription();
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((track) => track.stop());
       }
     };
-  }, [closeLiveTranscriptSocket, stopAllSpeech, stopLivePcmStream, stopPeriodicTranscription]);
+  }, [closeLiveTranscriptSocket, stopAllSpeech, stopLivePcmStream, stopPeriodicTranscription, stopVisionTracking]);
 
   const elapsedLabel = useMemo(() => {
     const minutes = String(Math.floor(elapsed / 60)).padStart(2, '0');
@@ -774,9 +812,14 @@ const InterviewSession = () => {
           sampleSize: { ideal: 16 },
           latency: { ideal: 0 },
         },
-        video: false,
+        video: {
+          width: { ideal: 320 },
+          height: { ideal: 240 },
+          frameRate: { ideal: 15 },
+        },
       });
       streamRef.current = stream;
+      startVisionTracking(stream);
       audioChunksRef.current = [];
       audioBlobRef.current = null;
       liveFinalTranscriptRef.current = '';
@@ -813,6 +856,7 @@ const InterviewSession = () => {
         audioBlobRef.current = new Blob(audioChunksRef.current, { type: mimeType });
         stream.getTracks().forEach((track) => track.stop());
         streamRef.current = null;
+        stopVisionTracking();
         partialChunksRef.current = [];
         partialHeaderRef.current = null;
       };
@@ -856,13 +900,14 @@ const InterviewSession = () => {
     } catch (error) {
       liveReady.catch(() => {});
       stopLivePcmStream();
+      stopVisionTracking();
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((track) => track.stop());
         streamRef.current = null;
       }
       closeLiveTranscriptSocket();
       setIsRecording(false);
-      setToast({ type: 'error', message: error.message || 'Microphone access denied. Please allow mic access and try again.' });
+      setToast({ type: 'error', message: error.message || 'Microphone/camera access denied. Please allow access and try again.' });
     }
   };
 
@@ -876,6 +921,7 @@ const InterviewSession = () => {
       if (!recorder || recorder.state === 'inactive') {
         setIsRecording(false);
         stopLivePcmStream();
+        stopVisionTracking();
         closeLiveTranscriptSocket();
         stopPeriodicTranscription();
         resolve(audioBlobRef.current);
@@ -897,6 +943,7 @@ const InterviewSession = () => {
         recordingStartedAtRef.current = null;
         setIsRecording(false);
         stopLivePcmStream();
+        stopVisionTracking();
         closeLiveTranscriptSocket();
         stopPeriodicTranscription();
         resolve(blob);
@@ -906,6 +953,7 @@ const InterviewSession = () => {
         recorder.stop();
       } catch {
         stopLivePcmStream();
+        stopVisionTracking();
         closeLiveTranscriptSocket();
         stopPeriodicTranscription();
         resolve(null);
@@ -1002,6 +1050,7 @@ const InterviewSession = () => {
   const endInterview = async () => {
     if (isRecording) await stopRecordingAsync();
     stopLivePcmStream();
+    stopVisionTracking();
     closeLiveTranscriptSocket();
     stopAllSpeech();
     try {
@@ -1084,6 +1133,11 @@ const InterviewSession = () => {
 
         <article className="camera-panel">
           <div className="camera-box">
+            {/* Feeds VisionSessionTracker's local MediaPipe FaceLandmarker
+                sampling — never uploaded, only aggregated summaries are.
+                Small and unobtrusive rather than fully hidden, so the user
+                can see they're in frame. */}
+            <video ref={videoRef} className="vision-preview" muted playsInline autoPlay />
             <span className={isTutor ? 'recording-badge' : 'mock-badge'}>
               <i /> {isTutor ? 'Recording' : 'Mock Interview in Progress'}
             </span>

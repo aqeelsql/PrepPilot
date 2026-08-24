@@ -3,6 +3,7 @@ import random
 from ...shared.errors import BadRequestError, NotFoundError, ServiceUnavailableError, SpeechServiceError, UnprocessableEntityError
 from ...shared.utils import iso_date, now_utc, object_id
 from ..question_gen import service as question_gen_service
+from ..vision import service as vision_service
 from .repository import AnswerRepository, InterviewSessionRepository, QuestionRepository
 
 TOTAL_INTERVIEW_QUESTIONS = 8
@@ -210,11 +211,23 @@ def _record_answer(session, question_id, answer_text="", duration=0, batch=None)
         "answerQuality": answer_score,
         "overallScore": overall_score,
         "fillerWordCount": filler_words,
-        "eyeContactScore": _random_score(70),
-        "postureScore": _random_score(76),
         "weakAreas": [weak_area],
         "updatedAt": now_utc(),
     }
+    # Real client-side MediaPipe measurements when the browser sent any
+    # vision_summary windows for this session (camera granted, tracking
+    # ran) — falls back to the existing randomized placeholder only when
+    # there's nothing real to report (camera declined, or a mock-mode
+    # session that never granted video).
+    vision_aggregate = vision_service.get_session_aggregate(session["_id"])
+    if vision_aggregate is not None:
+        updates["eyeContactScore"] = vision_aggregate["eyeContactScore"]
+        updates["postureScore"] = vision_aggregate["postureScore"]
+        updates["emotionDistribution"] = vision_aggregate["emotionDistribution"]
+        updates["visionTracked"] = True
+    else:
+        updates["eyeContactScore"] = _random_score(70)
+        updates["postureScore"] = _random_score(76)
     if batch is not None and batch["wpm"] is not None:
         updates["speechPace"] = batch["wpm"]
     InterviewSessionRepository.collection().update_one(
@@ -449,6 +462,11 @@ def end_interview(user, session_id):
     updates = {}
     updates.update({"status": "completed", "updatedAt": now_utc()})
     InterviewSessionRepository.collection().update_one({"_id": session["_id"]}, {"$set": updates})
+    # The per-session in-memory vision accumulator (repository.py in the
+    # vision module) has already been folded into eyeContactScore/
+    # postureScore/emotionDistribution by the last _record_answer call;
+    # nothing more will ever read it once the session is over.
+    vision_service.clear_session(session["_id"])
     return {"success": True, "sessionId": str(session["_id"])}
 
 
@@ -557,10 +575,16 @@ def get_report(user, session_id):
             "answerQuality": session.get("answerQuality", 0),
         },
         "confidenceTrend": [{"question": item["question"], "score": item["confidenceLevel"]} for item in breakdown],
-        # emotionDistribution/strengths/weaknesses/recommendations below are
-        # estimates — there's no vision analysis or LLM-based content
-        # evaluation in this system. The frontend labels this section
-        # "Estimated" rather than presenting it as measured.
+        # emotionDistribution is real client-side MediaPipe measurement
+        # (via the vision module) whenever visionTracked is true (the
+        # session had camera access and the browser sent vision_summary
+        # windows); it falls back to the session doc's static default
+        # otherwise, and the frontend keys its "(Est.)" label off
+        # visionTracked rather than assuming. strengths/weaknesses/
+        # recommendations below remain estimates — there's no LLM-based
+        # content evaluation in this system. The frontend always labels
+        # those "Estimated".
+        "visionTracked": session.get("visionTracked", False),
         "emotionDistribution": session.get("emotionDistribution", {"neutral": 40, "confident": 35, "nervous": 20, "stressed": 5}),
         # Real per-answer wpm (from Track 2) where it was measured; omitted
         # (not faked) for answers that never had audio to analyze.

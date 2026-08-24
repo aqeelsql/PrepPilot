@@ -3,10 +3,12 @@ import re
 
 from groq import Groq
 
+from ...config import settings
 from . import resume_parser as _resume_parser
 from .tts import text_to_speech as _text_to_speech
 
 client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+GROQ_MODEL = settings.GROQ_MODEL
 
 
 class QuestionGenerationError(RuntimeError):
@@ -78,12 +80,15 @@ def is_valid_job_role(job_role):
         )
         try:
             response = client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
+                model=GROQ_MODEL,
                 messages=[
                     {"role": "system", "content": "You classify job role validity. Reply only YES or NO."},
                     {"role": "user", "content": prompt},
                 ],
-                max_tokens=3,
+                # gpt-oss reasoning tokens alone can run 60-90+ on this trivial
+                # prompt; a too-small budget truncates before any content is
+                # emitted at all (empty string, not a real "NO").
+                max_tokens=200,
                 temperature=0,
             )
             verdict = (response.choices[0].message.content or "").strip().lower()
@@ -146,7 +151,7 @@ Return ONLY the bullet list, nothing else."""
 
     try:
         response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model=GROQ_MODEL,
             messages=[
                 {
                     "role": "system",
@@ -154,7 +159,9 @@ Return ONLY the bullet list, nothing else."""
                 },
                 {"role": "user", "content": prompt}
             ],
-            max_tokens=300,
+            # 300 was measured truncating (finish_reason "length") after
+            # ~250+ reasoning tokens left almost nothing for the bullet list.
+            max_tokens=700,
             temperature=0.1
         )
         keywords = response.choices[0].message.content.strip()
@@ -249,7 +256,7 @@ Return ONLY the question. No preamble, no numbering."""
     for attempt in range(max_retries):
         try:
             response = client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
+                model=GROQ_MODEL,
                 messages=[
                     {
                         "role": "system",
@@ -257,7 +264,7 @@ Return ONLY the question. No preamble, no numbering."""
                     },
                     {"role": "user", "content": prompt}
                 ],
-                max_tokens=150,
+                max_tokens=300,
                 temperature=0.7
             )
 

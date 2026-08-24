@@ -16,7 +16,12 @@ class Settings:
     MONGO_URI = os.getenv("MONGO_URI") or os.getenv("MONGODB_URI") or "mongodb://localhost:27017/prepPilot"
     MAX_CONTENT_LENGTH = 10 * 1024 * 1024
     GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-    GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    # llama-3.3-70b-versatile was decommissioned by Groq; openai/gpt-oss-120b
+    # is a reasoning model — it burns some of its token budget on hidden
+    # "reasoning" tokens before the actual answer, so callers need generous
+    # max_tokens or short prompts get silently truncated (finish_reason
+    # "length" with empty content). See question_gen/service.py's call sites.
+    GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
     DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "")
 
     @staticmethod

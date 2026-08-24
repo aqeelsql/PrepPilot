@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import APIRouter, Body, Depends, File, Form, UploadFile
 
 from ..user.dependencies import get_current_user
@@ -19,7 +21,13 @@ async def create_setup(
     file_storage = resumeFile or resume
     file_bytes = await file_storage.read() if file_storage else None
     filename = file_storage.filename if file_storage else None
-    return service.create_setup(current_user, jobRole or job_role, jobDescription or job_description, file_bytes, filename)
+    # service.create_setup does blocking network I/O (Groq LLM calls, resume
+    # parsing) — run off the event loop thread so it can't stall every other
+    # concurrent request (including the live-transcript WebSocket) for its
+    # whole duration.
+    return await asyncio.to_thread(
+        service.create_setup, current_user, jobRole or job_role, jobDescription or job_description, file_bytes, filename
+    )
 
 
 @router.patch("/{session_id}/mode")
@@ -44,12 +52,21 @@ def get_question_audio(session_id: str, question_id: str, current_user: dict = D
     return service.get_question_audio(current_user, session_id, question_id)
 
 
+@router.post("/{session_id}/questions/{question_id}/asked")
+def mark_question_asked(session_id: str, question_id: str, current_user: dict = Depends(get_current_user)):
+    return service.mark_question_asked(current_user, session_id, question_id)
+
+
 @router.post("/{session_id}/partial-transcript")
 async def partial_transcript(session_id: str, current_user: dict = Depends(get_current_user), audio: UploadFile | None = File(default=None)):
     if not audio:
         return {"transcript": ""}
     audio_bytes = await audio.read()
-    return service.partial_transcript(current_user, session_id, audio_bytes)
+    # Same reasoning as /answer below — this fires repeatedly (every ~800ms)
+    # as a fallback while the live socket isn't connected, so a blocking
+    # Deepgram call here on the event loop is even more damaging: it would
+    # stall the whole server on a tight, repeating cadence.
+    return await asyncio.to_thread(service.partial_transcript, current_user, session_id, audio_bytes)
 
 
 @router.post("/{session_id}/answer")
@@ -69,7 +86,13 @@ async def submit_answer(
     audio_bytes = await file_storage.read() if file_storage else None
     audio_mimetype = file_storage.content_type if file_storage else None
     live = liveTranscript or live_transcript or transcript
-    return service.submit_answer(
+    # service.submit_answer does blocking Deepgram batch STT and (CPU-bound)
+    # librosa batch analysis — both take real seconds. Left inline on the
+    # event loop, this stalls every other concurrent connection on the
+    # server, including the live-transcript WebSocket and a same-user
+    # "End Interview" click, for the whole call.
+    return await asyncio.to_thread(
+        service.submit_answer,
         current_user,
         session_id,
         questionId or question_id,

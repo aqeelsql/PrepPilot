@@ -27,7 +27,8 @@ PACE_SUSTAINED_SECONDS = 6.0  # pace must stay out of range this long before fla
 PACE_RENOTIFY_SECONDS = 12.0  # don't re-flag the same sustained pace issue more often than this
 
 FILLER_WORDS = {
-    "um", "umm", "uh", "uhh", "erm", "hmm",
+    "um", "umm", "uh", "uhh", "erm", "hmm", "hm",
+    "ah", "er", "err", "mm", "mmm", "huh",
     "like", "basically", "actually", "literally",
 }
 FILLER_PHRASES = {
@@ -47,7 +48,10 @@ TONE_NUDGE_COOLDOWN_SECONDS = 15.0
 
 
 def _normalize_word(word):
-    return (word or "").strip().lower().strip(".,!?;:\"'")
+    # Deepgram sometimes trails a cut-off disfluency with a hyphen (e.g.
+    # "um-"), which would otherwise fail an exact-match lookup in
+    # FILLER_WORDS.
+    return (word or "").strip().lower().strip(".,!?;:\"'-")
 
 
 class LiveWordTracker:
@@ -138,7 +142,13 @@ class LivePitchTracker:
 
     def __init__(self, sample_rate=PITCH_SAMPLE_RATE):
         self._sample_rate = sample_rate
-        self._pitch_detector = aubio.pitch("yinfft", PITCH_BUF_SIZE, PITCH_HOP_SIZE, sample_rate)
+        # "yinfft" was tried first but its get_confidence() is stuck at 0.0
+        # on every hop in this aubio build regardless of signal quality (a
+        # known yinfft quirk), which meant the >= threshold check below never
+        # passed and no pitch ever accumulated. Plain "yin" reports real,
+        # usable confidence values (0.6-1.0 on clean voiced audio) while
+        # tracking pitch just as accurately.
+        self._pitch_detector = aubio.pitch("yin", PITCH_BUF_SIZE, PITCH_HOP_SIZE, sample_rate)
         self._pitch_detector.set_unit("Hz")
         self._pitch_detector.set_silence(-40)
         self._byte_buffer = b""

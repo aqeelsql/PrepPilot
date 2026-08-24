@@ -24,6 +24,7 @@ class InterviewSessionRepository:
             "fillerWordCount": 0,
             "eyeContactScore": 0,
             "postureScore": 0,
+            "visionTracked": False,
             "weakAreas": [],
             "questions": [],
             "answers": [],

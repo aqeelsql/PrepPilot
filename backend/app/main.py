@@ -22,6 +22,7 @@ from .modules.interview.router import router as interview_router  # noqa: E402
 from .modules.question_gen.router import interview_router as question_gen_interview_router  # noqa: E402
 from .modules.question_gen.router import jobs_router  # noqa: E402
 from .modules.user.router import auth_router, user_router  # noqa: E402
+from .modules.vision.router import router as vision_router  # noqa: E402
 from .modules.voice.router import router as voice_router  # noqa: E402
 
 app = FastAPI(title="PrepPilot API")
@@ -58,6 +59,7 @@ app.include_router(jobs_router, prefix="/api/jobs")
 app.include_router(question_gen_interview_router, prefix="/api/interview")
 app.include_router(interview_router, prefix="/api/interview")
 app.include_router(feedback_interview_router, prefix="/api/interview")
+app.include_router(vision_router, prefix="/api/interview")
 app.include_router(dashboard_router, prefix="/api/dashboard")
 app.include_router(history_router, prefix="/api/interviews")
 app.include_router(insights_router, prefix="/api/insights")

@@ -32,8 +32,7 @@ prepPilot/
 │   │   ├── services/         # LLM, resume parser, speech tools
 │   │   ├── config.py         # Environment config
 │   │   └── extensions.py     # DB, sockets
-│   ├── run.py                # Flask entry point
-│   └── seed.py               # Seed data
+│   └── run.py                # Backend entry point
 │
 └── frontend/                 # React 18 SPA
     ├── public/
@@ -103,22 +102,6 @@ npm start
 ```
 
 Web app: **http://localhost:3000**
-
----
-
-## 🧪 Seed Data
-
-```powershell
-cd D:\FYP\UI\prepPilot_1\prepPilot\backend
-py seed.py
-```
-
-Seed login:
-
-```text
-Email: test@preppilot.com
-Password: password123
-```
 
 ---
 

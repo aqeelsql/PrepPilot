@@ -4,15 +4,14 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Load from the .env file that lives next to this package (backend/.env),
-# regardless of the working directory Flask is launched from.
+# Load from the .env file that lives next to the backend package (backend/.env),
+# regardless of the working directory the app is launched from.
 load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=True)
 
 
-class Config:
+class Settings:
     ENV_NAME = os.getenv("FLASK_ENV") or os.getenv("NODE_ENV") or "development"
-    SECRET_KEY = os.getenv("JWT_SECRET", "prepPilot_super_secret_jwt_key_2024")
-    JWT_SECRET = SECRET_KEY
+    JWT_SECRET = os.getenv("JWT_SECRET", "prepPilot_super_secret_jwt_key_2024")
     JWT_EXPIRES_IN = os.getenv("JWT_EXPIRES_IN", "7d")
     MONGO_URI = os.getenv("MONGO_URI") or os.getenv("MONGODB_URI") or "mongodb://localhost:27017/prepPilot"
     MAX_CONTENT_LENGTH = 10 * 1024 * 1024
@@ -22,7 +21,7 @@ class Config:
 
     @staticmethod
     def jwt_delta():
-        raw = Config.JWT_EXPIRES_IN
+        raw = Settings.JWT_EXPIRES_IN
         if raw.endswith("d"):
             return timedelta(days=int(raw[:-1] or 7))
         if raw.endswith("h"):
@@ -41,3 +40,6 @@ class Config:
                 *configured,
             }
         )
+
+
+settings = Settings()

@@ -41,7 +41,13 @@ const setCachedQuestionAudio = (sessionId, questionId, audioBase64, mimeType = '
 const getLiveTranscriptSocketUrl = (sessionId) => {
   const token = localStorage.getItem('token') || localStorage.getItem('prepPilot_token') || '';
   const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL;
-  const apiOrigin = configuredApiUrl
+  // WebSocket() requires an absolute URL — it throws SyntaxError on a
+  // relative one. NEXT_PUBLIC_API_URL is commonly a relative path (e.g.
+  // "/api", used for the Next.js rewrite proxy to REST calls), so it can
+  // only be used here when it's actually absolute; otherwise fall back to
+  // building an absolute origin from the current page.
+  const isAbsoluteApiUrl = /^https?:\/\//i.test(configuredApiUrl || '');
+  const apiOrigin = isAbsoluteApiUrl
     ? configuredApiUrl.replace(/\/api\/?$/, '')
     : process.env.NODE_ENV === 'development'
     ? `${window.location.protocol}//${window.location.hostname}:5001`
@@ -168,6 +174,7 @@ const InterviewSession = () => {
   const liveTranscriptRef = useRef('');
   const interimTextRef = useRef('');
   const prefetchedNextRef = useRef(new Set());
+  const askedQuestionIdsRef = useRef(new Set());
   const speechRequestRef = useRef(0);
   const lastAutoSpokenQuestionRef = useRef('');
   const mountedRef = useRef(true);
@@ -711,6 +718,22 @@ const InterviewSession = () => {
       prefetchNextQuestion(currentQuestion);
     }
   }, [currentQuestion, prefetchNextQuestion, voiceStarted]);
+
+  // A question counts toward the report as soon as it's actually shown to
+  // the user (this fires here, not for background-prefetched questions —
+  // those only ever enter the `questions` array without changing `index`,
+  // so this effect never sees them). That way the report includes a
+  // question the interview ended on mid-answer, not just ones the user hit
+  // Submit for.
+  useEffect(() => {
+    const questionId = currentQuestion?.questionId;
+    if (!questionId || !sessionId) return;
+    if (askedQuestionIdsRef.current.has(questionId)) return;
+    askedQuestionIdsRef.current.add(questionId);
+    api.post(`/interview/${sessionId}/questions/${questionId}/asked`).catch(() => {
+      askedQuestionIdsRef.current.delete(questionId);
+    });
+  }, [currentQuestion, sessionId]);
 
   useEffect(() => {
     mountedRef.current = true;

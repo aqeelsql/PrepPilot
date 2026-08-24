@@ -348,6 +348,24 @@ def get_question_audio(user, session_id, question_id):
     }
 
 
+def mark_question_asked(user, session_id, question_id):
+    """Called by the frontend the moment a question actually becomes the one
+    on screen (not when it's merely prefetched in the background for audio
+    caching). This is what "asked" means for report purposes — see
+    get_report below: a question the user was presented with counts even if
+    they never submitted an answer for it (interview ended/cancelled mid-
+    question), whereas a question that was only ever prefetched and never
+    reached should not appear at all."""
+    session = get_owned_session(session_id, user["_id"])
+    questions = QuestionRepository.find_for_session(session["_id"])
+    question = next((item for item in questions if str(item["_id"]) == str(question_id)), None)
+    if not question:
+        raise NotFoundError("Question not found for this interview session.")
+    if not question.get("askedAt"):
+        QuestionRepository.update_by_id(question["_id"], {"askedAt": now_utc()})
+    return {"success": True}
+
+
 def partial_transcript(user, session_id, audio_bytes):
     session = get_owned_session(session_id, user["_id"])
     if not audio_bytes or len(audio_bytes) < 1000:
@@ -480,26 +498,50 @@ def get_summary(user, session_id):
 
 def get_report(user, session_id):
     session = get_owned_session(session_id, user["_id"])
-    questions = _ensure_questions(session, 1)
+    # Read-only: don't call _ensure_questions here — it can trigger LLM
+    # generation as a side effect, which has no business happening while
+    # someone is just viewing a report.
+    questions = QuestionRepository.find_for_session(session["_id"])
     answers = AnswerRepository.find_for_session(session["_id"])
     answers_by_question = {str(answer["questionId"]): answer for answer in answers}
 
     breakdown = []
     for question in questions:
-        answer = answers_by_question.get(str(question["_id"]), {})
-        # 0 (not a random guess) when a question went unanswered — there's
-        # nothing to score or measure for it.
-        breakdown.append(
-            {
-                "question": question.get("order"),
-                "questionText": question.get("questionText"),
-                "answerText": answer.get("answerText", ""),
-                "answerScore": answer.get("score", 0),
-                "confidenceLevel": answer.get("confidenceScore", 0),
-                "wpm": answer.get("wpm"),
-                "feedbackNote": answer.get("feedbackNote", "Practice with a more specific example and measurable result."),
-            }
-        )
+        # A question only shows up here if the user actually saw it — either
+        # it was answered, or it was marked "asked" the moment it became the
+        # on-screen question (see mark_question_asked). Prefetched-only
+        # questions (fetched ahead in the background for smooth audio
+        # playback, never actually reached) have neither, so they're
+        # correctly excluded.
+        answer = answers_by_question.get(str(question["_id"]))
+        if answer is None and not question.get("askedAt"):
+            continue
+        if answer is not None:
+            breakdown.append(
+                {
+                    "question": question.get("order"),
+                    "questionText": question.get("questionText"),
+                    "answerText": answer.get("answerText", ""),
+                    "answerScore": answer.get("score", 0),
+                    "confidenceLevel": answer.get("confidenceScore", 0),
+                    "wpm": answer.get("wpm"),
+                    "feedbackNote": answer.get("feedbackNote", "Practice with a more specific example and measurable result."),
+                    "answered": True,
+                }
+            )
+        else:
+            breakdown.append(
+                {
+                    "question": question.get("order"),
+                    "questionText": question.get("questionText"),
+                    "answerText": "",
+                    "answerScore": 0,
+                    "confidenceLevel": 0,
+                    "wpm": None,
+                    "feedbackNote": "Not answered — the interview ended before you responded to this question.",
+                    "answered": False,
+                }
+            )
 
     return {
         "sessionMeta": {

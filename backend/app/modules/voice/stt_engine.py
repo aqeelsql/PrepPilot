@@ -60,6 +60,10 @@ def _options(keyword_list=None):
         smart_format=True,
         punctuate=True,
         utterances=True,
+        # Same reasoning as the live path (websocket.py) — Deepgram drops
+        # "um"/"uh"-style disfluencies from the transcript unless this is
+        # set, which was silently starving batch_analyzer's filler-word count.
+        filler_words=True,
     )
 
 

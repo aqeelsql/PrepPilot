@@ -220,6 +220,11 @@ async def live_transcript_socket(websocket: WebSocket):
             endpointing=str(endpointing_ms),
             vad_events=True,
             keywords=keyword_list or None,
+            # Without this, Deepgram strips disfluencies ("um", "uh", ...)
+            # out of the transcript entirely before we ever see them — the
+            # filler-word nudge in live_tracker.py was matching against
+            # words Deepgram had already silently removed.
+            filler_words=True,
         )
 
     connection = make_connection()

@@ -176,15 +176,21 @@ const PerformanceReport = () => {
           <div className="accordion-item" key={item.question}>
             <button onClick={() => toggleItem(index)}>
               <span>Q{item.question}: {item.questionText}</span>
-              <strong>{item.answerScore}% (Est.)</strong>
+              <strong>{item.answered === false ? 'Not answered' : `${item.answerScore}% (Est.)`}</strong>
             </button>
             {openItems.has(index) && (
               <div className="accordion-body">
                 <div className="accordion-score-row">
-                  <span className="badge badge--success">Score (Est.) {item.answerScore}%</span>
-                  <span className="badge badge--success">Confidence (Est.) {item.confidenceLevel}%</span>
-                  {item.wpm !== null && item.wpm !== undefined && (
-                    <span className="badge badge--success">{item.wpm} WPM</span>
+                  {item.answered === false ? (
+                    <span className="badge badge--warning">Not answered</span>
+                  ) : (
+                    <>
+                      <span className="badge badge--success">Score (Est.) {item.answerScore}%</span>
+                      <span className="badge badge--success">Confidence (Est.) {item.confidenceLevel}%</span>
+                      {item.wpm !== null && item.wpm !== undefined && (
+                        <span className="badge badge--success">{item.wpm} WPM</span>
+                      )}
+                    </>
                   )}
                 </div>
                 <div className="accordion-answer-block">

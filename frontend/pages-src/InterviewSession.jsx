@@ -9,6 +9,8 @@ import { VisionSessionTracker } from './lib/vision/visionSessionTracker';
 
 const MAX_LIVE_FEEDBACK_ITEMS = 4;
 
+const EXPRESSION_LABELS = { neutral: 'Neutral', confident: 'Confident', nervous: 'Nervous', stressed: 'Stressed' };
+
 const getStoredFirstQuestion = () => {
   try {
     const stored = sessionStorage.getItem('firstQuestion');
@@ -147,11 +149,16 @@ const InterviewSession = () => {
   const [loading, setLoading] = useState(!storedFirstQuestion);
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState(null);
-  // Real backend-sourced live coaching (tutor mode only) — replaces the old
-  // randomly-cycling fake "confidence/eye-contact/posture/emotion" metrics.
-  // There is no camera capture anywhere in this app (getUserMedia is
-  // audio-only below), so eye-contact/posture/emotion were never real.
+  // Real live coaching (tutor mode only): speech nudges from
+  // voice.live_tracker plus eye-contact/posture nudges from
+  // VisionSessionTracker, merged into one feed — see camera-feedback-overlay
+  // in the render below.
   const [liveFeedback, setLiveFeedback] = useState([]);
+  // Continuous per-frame readout (expression/smiling/eye-contact/posture),
+  // updated every ~400ms — separate from liveFeedback's rare sustained
+  // nudges, so the panel always shows the current read instead of sitting
+  // empty between nudge events.
+  const [visionStatus, setVisionStatus] = useState(null);
   const [fillerWordCount, setFillerWordCount] = useState(0);
   const [liveWpm, setLiveWpm] = useState(null);
   const recordingStartedAtRef = useRef(null);
@@ -590,6 +597,11 @@ const InterviewSession = () => {
     silentGainRef.current = silentGain;
   }, [closeLiveTranscriptSocket, stopLivePcmStream]);
 
+  // Full end-of-interview teardown: releases the camera/mic hardware
+  // (stopping every track) and the vision tracker/preview together. Camera
+  // and mic now stay live across the whole interview (see
+  // ensureMediaStream), so this only runs at endInterview()/unmount — never
+  // between individual questions.
   const stopVisionTracking = useCallback(() => {
     if (visionTrackerRef.current) {
       visionTrackerRef.current.stop();
@@ -598,6 +610,11 @@ const InterviewSession = () => {
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    setVisionStatus(null);
   }, []);
 
   // Vision nudges (gaze-away / posture-drift) render in the same "Live
@@ -606,8 +623,20 @@ const InterviewSession = () => {
   // (see visionSessionTracker.js), this callback just gates the UI.
   const startVisionTracking = useCallback((stream) => {
     if (!videoRef.current) return;
-    videoRef.current.srcObject = stream;
-    videoRef.current.play().catch(() => {});
+    if (stream.getVideoTracks().length === 0) {
+      console.warn('[Vision] getUserMedia returned no video track — camera preview/tracking will stay off for this recording.');
+      return;
+    }
+    const video = videoRef.current;
+    // Setting the `muted` JSX attribute doesn't reliably flip the DOM
+    // property in time for autoplay policies to allow play() — set it
+    // imperatively first (same reason <audio autoPlay muted> often silently
+    // fails to play in React without this).
+    video.muted = true;
+    video.srcObject = stream;
+    video.play().catch((error) => {
+      console.warn('[Vision] video.play() failed, camera preview will stay blank:', error.name, error.message);
+    });
 
     const tracker = new VisionSessionTracker({
       onSummary: (summary) => {
@@ -619,10 +648,43 @@ const InterviewSession = () => {
         const item = { id: `vision-${Date.now()}-${Math.random()}`, issue: nudge.issue, detail: nudge.detail };
         setLiveFeedback((current) => [item, ...current].slice(0, MAX_LIVE_FEEDBACK_ITEMS));
       },
+      onStatus: (status) => {
+        if (!isTutor) return;
+        setVisionStatus(status);
+      },
     });
     visionTrackerRef.current = tracker;
-    tracker.start(videoRef.current).catch(() => {});
+    tracker.start(video).catch((error) => {
+      console.warn('[Vision] FaceLandmarker failed to start — vision tracking disabled for this recording:', error);
+    });
   }, [isTutor, sessionId]);
+
+  // Acquires the mic+camera stream once for the whole interview (not once
+  // per question) so the camera turns on as soon as the interview starts,
+  // not only once the user begins speaking — subsequent calls reuse the
+  // already-live stream instead of prompting for permission again.
+  const ensureMediaStream = useCallback(async () => {
+    if (streamRef.current) return streamRef.current;
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: { ideal: 1 },
+        sampleRate: { ideal: LIVE_TRANSCRIPT_SAMPLE_RATE },
+        sampleSize: { ideal: 16 },
+        latency: { ideal: 0 },
+      },
+      video: {
+        width: { ideal: 320 },
+        height: { ideal: 240 },
+        frameRate: { ideal: 15 },
+      },
+    });
+    streamRef.current = stream;
+    startVisionTracking(stream);
+    return stream;
+  }, [startVisionTracking]);
 
   const stopPeriodicTranscription = useCallback(() => {
     if (partialIntervalRef.current) {
@@ -745,10 +807,14 @@ const InterviewSession = () => {
       interimTextRef.current = '';
       lastDeepgramLiveAtRef.current = 0;
       audioBlobRef.current = null;
-      openLiveTranscriptSocket().catch(() => {});
+      // Not pre-opening the Deepgram socket here — same reasoning as
+      // startVoiceInterview above: it would sit idle through this
+      // question's TTS playback and hit Deepgram's ~10-12s no-audio
+      // timeout before startRecording() (which opens it itself) ever gets
+      // to send PCM.
       playQuestionAudio(currentQuestion, { autoRecordAfter: true });
     }
-  }, [index, currentQuestion, openLiveTranscriptSocket, playQuestionAudio, voiceStarted]);
+  }, [index, currentQuestion, playQuestionAudio, voiceStarted]);
 
   useEffect(() => {
     if (currentQuestion?.questionId && voiceStarted) {
@@ -778,12 +844,10 @@ const InterviewSession = () => {
       mountedRef.current = false;
       stopAllSpeech(false);
       stopLivePcmStream();
+      // Also releases the camera/mic hardware (see its own comment).
       stopVisionTracking();
       closeLiveTranscriptSocket();
       stopPeriodicTranscription();
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop());
-      }
     };
   }, [closeLiveTranscriptSocket, stopAllSpeech, stopLivePcmStream, stopPeriodicTranscription, stopVisionTracking]);
 
@@ -802,24 +866,19 @@ const InterviewSession = () => {
       .then((socket) => ({ socket }))
       .catch((error) => ({ error }));
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: { ideal: 1 },
-          sampleRate: { ideal: LIVE_TRANSCRIPT_SAMPLE_RATE },
-          sampleSize: { ideal: 16 },
-          latency: { ideal: 0 },
-        },
-        video: {
-          width: { ideal: 320 },
-          height: { ideal: 240 },
-          frameRate: { ideal: 15 },
-        },
-      });
-      streamRef.current = stream;
-      startVisionTracking(stream);
+      // Reuses the mic+camera stream acquired up-front when the interview
+      // started (see ensureMediaStream/startVoiceInterview) instead of
+      // requesting getUserMedia again for every question — camera/mic stay
+      // live across the whole interview, not just while answering.
+      const stream = await ensureMediaStream();
+      // MediaRecorder must be constructed with an audio-only mimeType
+      // ('audio/webm;codecs=opus') since only the audio track is uploaded
+      // for transcription — but `stream` now also carries a video track
+      // (for the camera preview/vision tracking above). Chrome throws
+      // "Failed to execute 'start' on 'MediaRecorder'" if a video track is
+      // present on a stream recorded with an audio-only mimeType, so record
+      // from an audio-only sub-stream instead of `stream` itself.
+      const audioOnlyStream = new MediaStream(stream.getAudioTracks());
       audioChunksRef.current = [];
       audioBlobRef.current = null;
       liveFinalTranscriptRef.current = '';
@@ -834,7 +893,7 @@ const InterviewSession = () => {
         : 'audio/ogg';
       recordingMimeRef.current = mimeType;
 
-      const recorder = new MediaRecorder(stream, {
+      const recorder = new MediaRecorder(audioOnlyStream, {
         mimeType,
         audioBitsPerSecond: 128000,
       });
@@ -854,9 +913,8 @@ const InterviewSession = () => {
       };
       recorder.onstop = () => {
         audioBlobRef.current = new Blob(audioChunksRef.current, { type: mimeType });
-        stream.getTracks().forEach((track) => track.stop());
-        streamRef.current = null;
-        stopVisionTracking();
+        // Camera/mic stay live for the rest of the interview — only
+        // stopped in endInterview()/unmount, not after each answer.
         partialChunksRef.current = [];
         partialHeaderRef.current = null;
       };
@@ -900,10 +958,11 @@ const InterviewSession = () => {
     } catch (error) {
       liveReady.catch(() => {});
       stopLivePcmStream();
-      stopVisionTracking();
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop());
-        streamRef.current = null;
+      // Only tear down camera/mic if we never got a stream at all — a
+      // failure here (e.g. MediaRecorder construction) shouldn't kill the
+      // camera feed that's been running since the interview started.
+      if (!streamRef.current) {
+        stopVisionTracking();
       }
       closeLiveTranscriptSocket();
       setIsRecording(false);
@@ -921,7 +980,6 @@ const InterviewSession = () => {
       if (!recorder || recorder.state === 'inactive') {
         setIsRecording(false);
         stopLivePcmStream();
-        stopVisionTracking();
         closeLiveTranscriptSocket();
         stopPeriodicTranscription();
         resolve(audioBlobRef.current);
@@ -936,14 +994,11 @@ const InterviewSession = () => {
       recorder.onstop = () => {
         const blob = new Blob(chunks, { type: capturedMime });
         audioBlobRef.current = blob;
-        if (streamRef.current) {
-          streamRef.current.getTracks().forEach((track) => track.stop());
-          streamRef.current = null;
-        }
+        // Camera/mic stay live for the rest of the interview — only
+        // stopped in endInterview()/unmount, not after each answer.
         recordingStartedAtRef.current = null;
         setIsRecording(false);
         stopLivePcmStream();
-        stopVisionTracking();
         closeLiveTranscriptSocket();
         stopPeriodicTranscription();
         resolve(blob);
@@ -953,7 +1008,6 @@ const InterviewSession = () => {
         recorder.stop();
       } catch {
         stopLivePcmStream();
-        stopVisionTracking();
         closeLiveTranscriptSocket();
         stopPeriodicTranscription();
         resolve(null);
@@ -968,15 +1022,31 @@ const InterviewSession = () => {
     if (!currentQuestion) return;
     setVoiceStarted(true);
     lastAutoSpokenQuestionRef.current = currentQuestion.questionId || `${index}:${currentQuestion.questionText}`;
-    openLiveTranscriptSocket().catch(() => {});
+    // Camera/mic turn on here, right as the interview starts — not later,
+    // when the user first speaks (that used to happen implicitly inside
+    // startRecording, called only after the question audio finished).
+    //
+    // Deliberately NOT opening the Deepgram live-transcript socket this
+    // early: Deepgram closes the connection with a 1011 timeout error if it
+    // doesn't receive audio within ~10-12s of connecting, and PCM streaming
+    // doesn't start until startRecording() runs — after the camera/mic
+    // permission prompt above resolves AND the question's TTS audio
+    // finishes playing. Opening it here reliably blew past that timeout.
+    // startRecording() (called automatically once TTS ends) opens the
+    // socket itself, right before it starts sending PCM.
+    try {
+      await ensureMediaStream();
+    } catch (error) {
+      setToast({ type: 'error', message: error.message || 'Microphone/camera access denied. Please allow access and try again.' });
+    }
     await playQuestionAudio(currentQuestion, { autoRecordAfter: true });
   };
 
+  // The interview now starts fully automatically — the user already
+  // confirmed readiness in the "Ready to start?" prompt on the mode-
+  // selection screen, so no further click is needed here.
   useEffect(() => {
     if (!currentQuestion || voiceStarted || loading) return undefined;
-    if (sessionStorage.getItem('autoStartVoiceInterview') !== '1') return undefined;
-
-    sessionStorage.removeItem('autoStartVoiceInterview');
     const timer = window.setTimeout(() => {
       startVoiceInterview();
     }, 250);
@@ -1111,36 +1181,62 @@ const InterviewSession = () => {
               </button>
             )}
           </div>
-
-          {isTutor ? (
-            <div className="tips-panel">
-              <h3>Live Coaching</h3>
-              {liveFeedback.length > 0 ? (
-                liveFeedback.map((item) => <p key={item.id}>{item.detail}</p>)
-              ) : (
-                <p className="muted">Keep speaking — real-time feedback on pace, pauses, filler words, and tone will appear here.</p>
-              )}
-            </div>
-          ) : (
-            <div className="no-hints-banner">No Hints Active</div>
-          )}
-
-          <div className="metric-strip">
-            {isTutor && isRecording && liveWpm !== null && <span>Speech Pace <strong>{liveWpm} WPM</strong></span>}
-            {isTutor && <span>Filler Words <strong>{fillerWordCount}</strong></span>}
-          </div>
         </article>
 
         <article className="camera-panel">
           <div className="camera-box">
-            {/* Feeds VisionSessionTracker's local MediaPipe FaceLandmarker
-                sampling — never uploaded, only aggregated summaries are.
-                Small and unobtrusive rather than fully hidden, so the user
-                can see they're in frame. */}
+            {/* Fills the whole camera-box as the main on-screen feed, with
+                the badge/mic/feedback/transcript overlays painted above it
+                (see .vision-preview and its sibling z-index rules in
+                App.css). Also feeds VisionSessionTracker's local MediaPipe
+                FaceLandmarker sampling — never uploaded, only aggregated
+                summaries are. */}
             <video ref={videoRef} className="vision-preview" muted playsInline autoPlay />
             <span className={isTutor ? 'recording-badge' : 'mock-badge'}>
               <i /> {isTutor ? 'Recording' : 'Mock Interview in Progress'}
             </span>
+
+            {/* All live coaching feedback (speech pace/pause/filler/tone
+                nudges from voice.live_tracker, and eye-contact/posture
+                nudges from VisionSessionTracker) surfaces here, over the
+                camera feed, instead of a separate panel. */}
+            {isTutor ? (
+              <div className="camera-feedback-overlay">
+                <h4>Live Coaching</h4>
+                {/* Continuous readout (~every 400ms) — always shows the
+                    current expression/smile/eye-contact/posture read, so
+                    this panel doesn't sit empty between the rarer sustained
+                    nudges below. */}
+                {visionStatus && !visionStatus.faceDetected && (
+                  <div className="camera-vision-status camera-vision-status--warning">
+                    <p>No face detected — move into frame</p>
+                  </div>
+                )}
+                {visionStatus && visionStatus.faceDetected && (
+                  <div className="camera-vision-status">
+                    <p>
+                      Expression <strong>{EXPRESSION_LABELS[visionStatus.expression] || 'Neutral'}</strong>
+                      {visionStatus.smiling ? ' · Smiling' : ''}
+                    </p>
+                    <p>Eye contact <strong>{visionStatus.eyeContact ? 'Maintained' : 'Look at the camera'}</strong></p>
+                    <p>Posture <strong>{visionStatus.postureFlagged ? 'Adjust position' : 'Centered'}</strong></p>
+                  </div>
+                )}
+                {liveFeedback.length > 0 ? (
+                  liveFeedback.map((item) => <p key={item.id}>{item.detail}</p>)
+                ) : (
+                  !visionStatus && (
+                    <p className="muted">Keep speaking — real-time feedback on pace, pauses, filler words, tone, eye contact, and posture will appear here.</p>
+                  )
+                )}
+                <div className="camera-feedback-metrics">
+                  {isRecording && liveWpm !== null && <span>Pace <strong>{liveWpm} WPM</strong></span>}
+                  <span>Fillers <strong>{fillerWordCount}</strong></span>
+                </div>
+              </div>
+            ) : (
+              <div className="camera-feedback-overlay camera-feedback-overlay--hints-off">No Hints Active</div>
+            )}
 
             <div className="mic-area">
               <button

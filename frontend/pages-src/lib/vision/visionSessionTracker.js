@@ -37,10 +37,15 @@ const getFaceLandmarker = () => {
   return landmarkerPromise;
 };
 
-const classifyExpression = ({ smileScore, browTension, eyeContact, blinkScore }) => {
+// A transient blink lasts a couple of frames and isn't itself a sign of
+// nervousness (blink RATE over a rolling window is — see
+// NERVOUSNESS_WEIGHT_BLINK_RATE), so it's deliberately excluded from
+// per-frame expression classification below; including it made "nervous"
+// fire on every ordinary blink, which is what made this feel inaccurate.
+const classifyExpression = ({ smileScore, browTension, eyeContact }) => {
   if (smileScore > C.SMILE_THRESHOLD) return 'confident';
   if (browTension > C.BROW_TENSION_THRESHOLD) return 'stressed';
-  if (!eyeContact || blinkScore > C.EYE_BLINK_THRESHOLD) return 'nervous';
+  if (!eyeContact) return 'nervous';
   return 'neutral';
 };
 
@@ -57,9 +62,15 @@ const emptyWindow = () => ({
 });
 
 export class VisionSessionTracker {
-  constructor({ onSummary, onNudge } = {}) {
+  constructor({ onSummary, onNudge, onStatus } = {}) {
     this.onSummary = onSummary || (() => {});
     this.onNudge = onNudge || (() => {});
+    // Fires frequently (every STATUS_UPDATE_INTERVAL_MS) with the current
+    // frame's readable signals — separate from onNudge, which only fires on
+    // rare sustained-threshold events. This is what keeps the "Live
+    // Coaching" panel showing *something* continuously instead of sitting
+    // empty between nudges.
+    this.onStatus = onStatus || (() => {});
     this.videoEl = null;
     this.landmarker = null;
     this.sampleTimer = null;
@@ -73,6 +84,7 @@ export class VisionSessionTracker {
     this.postureDriftStreak = 0;
     this.lastGazeNudgeAtMs = 0;
     this.lastPostureNudgeAtMs = 0;
+    this.lastStatusEmitAtMs = 0;
 
     this.window = emptyWindow();
   }
@@ -160,9 +172,22 @@ export class VisionSessionTracker {
     }
     const landmarks = result?.faceLandmarks?.[0];
     const blendshapes = result?.faceBlendshapes?.[0]?.categories;
-    if (!landmarks || !blendshapes) return;
-
     const nowMs = Date.now();
+
+    if (!landmarks || !blendshapes) {
+      // No face in frame — without this, returning silently here left the
+      // last-seen status frozen on screen (still showing an expression/eye
+      // contact read after the user stepped out of frame). Also resets the
+      // gaze-away/posture-drift streaks so stepping back into frame doesn't
+      // immediately fire a stale nudge.
+      this.gazeAwaySinceMs = null;
+      this.postureDriftStreak = 0;
+      if (nowMs - this.lastStatusEmitAtMs >= C.STATUS_UPDATE_INTERVAL_MS) {
+        this.lastStatusEmitAtMs = nowMs;
+        this.onStatus({ faceDetected: false });
+      }
+      return;
+    }
     const blinkScore = (blendshapeScore(blendshapes, 'eyeBlinkLeft') + blendshapeScore(blendshapes, 'eyeBlinkRight')) / 2;
     const smileScore = (blendshapeScore(blendshapes, 'mouthSmileLeft') + blendshapeScore(blendshapes, 'mouthSmileRight')) / 2;
     const browTension =
@@ -186,7 +211,14 @@ export class VisionSessionTracker {
       browSubscore * C.NERVOUSNESS_WEIGHT_BROW_TENSION +
       gazeAversionSubscore * C.NERVOUSNESS_WEIGHT_GAZE_AVERSION;
 
-    const expression = classifyExpression({ smileScore, browTension, eyeContact, blinkScore });
+    const smiling = smileScore > C.SMILE_THRESHOLD;
+    const browTense = browTension > C.BROW_TENSION_THRESHOLD;
+    const expression = classifyExpression({ smileScore, browTension, eyeContact });
+
+    if (nowMs - this.lastStatusEmitAtMs >= C.STATUS_UPDATE_INTERVAL_MS) {
+      this.lastStatusEmitAtMs = nowMs;
+      this.onStatus({ faceDetected: true, expression, smiling, eyeContact, eyesClosed, browTense, postureFlagged });
+    }
 
     this.window.frames += 1;
     if (eyeContact) this.window.eyeContactFrames += 1;

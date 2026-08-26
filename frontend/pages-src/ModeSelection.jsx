@@ -76,6 +76,7 @@ const ModeSelection = () => {
   const [selectedMode, setSelectedMode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState(null);
+  const [showReadyConfirm, setShowReadyConfirm] = useState(false);
   const prefetchedQuestionRef = useRef('');
   const router = useRouter();
 
@@ -110,7 +111,6 @@ const ModeSelection = () => {
         sessionStorage.setItem('contextUsed', response.data.contextUsed);
       }
       const firstQuestion = response.data.firstQuestion || getStoredFirstQuestion();
-      sessionStorage.setItem('autoStartVoiceInterview', '1');
       await Promise.race([
         prefetchQuestionAudio(sessionId, firstQuestion),
         wait(2800),
@@ -168,9 +168,40 @@ const ModeSelection = () => {
         </div>
       </section>
 
-      <button className="gradient-button action-right" disabled={!selectedMode || submitting} onClick={startInterview}>
+      <button
+        className="gradient-button action-right"
+        disabled={!selectedMode || submitting}
+        onClick={() => setShowReadyConfirm(true)}
+      >
         {submitting ? 'Starting...' : 'Start Interview'}
       </button>
+
+      {showReadyConfirm && (
+        <div className="modal-backdrop">
+          <div className="modal-card">
+            <h3>Ready to start?</h3>
+            <p>
+              Once you confirm, you'll go straight into the interview — questions are read aloud and your
+              camera/mic start automatically, no further setup needed.
+            </p>
+            <div className="button-row">
+              <button className="secondary-button" onClick={() => setShowReadyConfirm(false)} disabled={submitting}>
+                Not yet
+              </button>
+              <button
+                className="gradient-button"
+                disabled={submitting}
+                onClick={() => {
+                  setShowReadyConfirm(false);
+                  startInterview();
+                }}
+              >
+                {submitting ? 'Starting...' : "Yes, I'm ready"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

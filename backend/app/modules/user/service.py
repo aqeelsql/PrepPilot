@@ -158,12 +158,16 @@ def get_resume(current_user: dict):
 
 def upload_resume(current_user: dict, file_bytes: bytes, filename: str, file_size: int):
     filename = filename or "resume"
-    if not filename.lower().endswith((".pdf", ".docx", ".txt")):
-        raise BadRequestError("Only PDF, DOCX, and TXT resumes are supported.")
+    if not filename.lower().endswith((".pdf", ".docx")):
+        raise BadRequestError("Only PDF or DOCX resumes are supported.")
     if file_size > 10 * 1024 * 1024:
         raise BadRequestError("Resume must be 10MB or smaller.")
 
     parsed = parse_and_summarize_resume(file_bytes, filename, current_user.get("targetJobRole") or "general")
+    if not parsed.get("isResume"):
+        raise BadRequestError(
+            "That file doesn't look like a resume or CV. Please upload your actual resume (PDF or DOCX)."
+        )
     resume = {
         "fileName": filename,
         "fileSize": file_size,

@@ -100,11 +100,15 @@ def _ensure_questions(session, minimum=1):
 
 def _build_resume_context(file_bytes, filename, job_role, existing_resume):
     if file_bytes:
-        if not filename.lower().endswith((".pdf", ".docx", ".txt")):
-            raise BadRequestError("Only PDF, DOCX, and TXT resumes are supported.")
+        if not filename.lower().endswith((".pdf", ".docx")):
+            raise BadRequestError("Only PDF or DOCX resumes are supported.")
         if len(file_bytes) > 10 * 1024 * 1024:
             raise BadRequestError("Resume must be 10MB or smaller.")
         parsed = question_gen_service.parse_and_summarize_resume(file_bytes, filename, job_role)
+        if not parsed.get("isResume"):
+            raise BadRequestError(
+                "That file doesn't look like a resume or CV. Please upload your actual resume (PDF or DOCX)."
+            )
         return {
             "resumeRef": {"fileName": filename, "fileSize": len(file_bytes), "uploadedAt": now_utc()},
             "resumeSummary": parsed["resumeSummary"],

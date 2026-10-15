@@ -8,6 +8,7 @@ import Toast from '../components/Toast';
 import { VisionSessionTracker } from './lib/vision/visionSessionTracker';
 
 const MAX_LIVE_FEEDBACK_ITEMS = 4;
+const FINAL_VISION_FLUSH_TIMEOUT_MS = 2000;
 
 const EXPRESSION_LABELS = { neutral: 'Neutral', confident: 'Confident', nervous: 'Nervous', stressed: 'Stressed' };
 
@@ -162,6 +163,11 @@ const InterviewSession = () => {
   const [fillerWordCount, setFillerWordCount] = useState(0);
   const [liveWpm, setLiveWpm] = useState(null);
   const recordingStartedAtRef = useRef(null);
+  // Per-answer timing sent with the submission (browser clock): when the
+  // question audio finished and when/for how long this answer was recorded.
+  // Feeds response latency and the WPM fallback in the backend scoring.
+  const questionEndedAtRef = useRef(null);
+  const answerTimingRef = useRef(null);
 
   const [isAiSpeaking, setIsAiSpeaking] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
@@ -239,6 +245,9 @@ const InterviewSession = () => {
         if (speechRequestRef.current === requestId && mountedRef.current) {
           setIsAiSpeaking(false);
           if (autoRecordAfter) {
+            // Only the automatic first play counts: a manual replay during
+            // the answer must not move the latency start point.
+            questionEndedAtRef.current = Date.now();
             window.setTimeout(() => {
               startRecordingRef.current?.({ automatic: true });
             }, 350);
@@ -602,9 +611,12 @@ const InterviewSession = () => {
   // and mic now stay live across the whole interview (see
   // ensureMediaStream), so this only runs at endInterview()/unmount — never
   // between individual questions.
+  // Returns a promise for the tracker's final summary POST; endInterview()
+  // waits on it (capped) so the last window is scored, other callers ignore it.
   const stopVisionTracking = useCallback(() => {
+    let finalFlush = Promise.resolve();
     if (visionTrackerRef.current) {
-      visionTrackerRef.current.stop();
+      finalFlush = visionTrackerRef.current.stop();
       visionTrackerRef.current = null;
     }
     if (videoRef.current) {
@@ -615,6 +627,7 @@ const InterviewSession = () => {
       streamRef.current = null;
     }
     setVisionStatus(null);
+    return finalFlush;
   }, []);
 
   // Vision nudges (gaze-away / posture-drift) render in the same "Live
@@ -640,8 +653,8 @@ const InterviewSession = () => {
 
     const tracker = new VisionSessionTracker({
       onSummary: (summary) => {
-        if (!sessionId) return;
-        api.post(`/interview/${sessionId}/vision-summary`, summary).catch(() => {});
+        if (!sessionId) return undefined;
+        return api.post(`/interview/${sessionId}/vision-summary`, summary).catch(() => {});
       },
       onNudge: (nudge) => {
         if (!isTutor) return;
@@ -807,6 +820,8 @@ const InterviewSession = () => {
       interimTextRef.current = '';
       lastDeepgramLiveAtRef.current = 0;
       audioBlobRef.current = null;
+      questionEndedAtRef.current = null;
+      answerTimingRef.current = null;
       // Not pre-opening the Deepgram socket here — same reasoning as
       // startVoiceInterview above: it would sit idle through this
       // question's TTS playback and hit Deepgram's ~10-12s no-audio
@@ -833,6 +848,8 @@ const InterviewSession = () => {
     if (!questionId || !sessionId) return;
     if (askedQuestionIdsRef.current.has(questionId)) return;
     askedQuestionIdsRef.current.add(questionId);
+    // The per-answer camera tally starts when the question is shown.
+    visionTrackerRef.current?.markAnswerBoundary();
     api.post(`/interview/${sessionId}/questions/${questionId}/asked`).catch(() => {
       askedQuestionIdsRef.current.delete(questionId);
     });
@@ -912,6 +929,7 @@ const InterviewSession = () => {
         }
       };
       recorder.onstop = () => {
+        if (answerTimingRef.current) answerTimingRef.current.recordingStopMs = Date.now();
         audioBlobRef.current = new Blob(audioChunksRef.current, { type: mimeType });
         // Camera/mic stay live for the rest of the interview — only
         // stopped in endInterview()/unmount, not after each answer.
@@ -927,6 +945,7 @@ const InterviewSession = () => {
       setFillerWordCount(0);
       setLiveWpm(null);
       recordingStartedAtRef.current = Date.now();
+      answerTimingRef.current = { recordingStartMs: recordingStartedAtRef.current, recordingStopMs: null };
       prefetchNextQuestion(currentQuestion);
       recorder.start(500);
       setIsRecording(true);
@@ -992,6 +1011,7 @@ const InterviewSession = () => {
         if (event.data.size > 0) chunks.push(event.data);
       };
       recorder.onstop = () => {
+        if (answerTimingRef.current) answerTimingRef.current.recordingStopMs = Date.now();
         const blob = new Blob(chunks, { type: capturedMime });
         audioBlobRef.current = blob;
         // Camera/mic stay live for the rest of the interview — only
@@ -1054,9 +1074,49 @@ const InterviewSession = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentQuestion, loading, voiceStarted]);
 
+  // Uploads the current question's recording. Shared by Next/Finish and the
+  // End button, so ending mid-answer saves that answer instead of dropping it.
+  const submitAnswerRequest = async (blob) => {
+    const formData = new FormData();
+    formData.append('questionId', currentQuestion.questionId);
+    // This answer's own recording length, not `elapsed` (that is the
+    // whole interview's running clock).
+    const timing = answerTimingRef.current;
+    if (timing?.recordingStartMs) {
+      const stopMs = timing.recordingStopMs || Date.now();
+      formData.append('duration', String(Math.max(0, (stopMs - timing.recordingStartMs) / 1000)));
+      formData.append('recordingStartMs', String(timing.recordingStartMs));
+    }
+    if (questionEndedAtRef.current) {
+      formData.append('questionEndMs', String(questionEndedAtRef.current));
+    }
+    const audioExtension = blob.type.includes('ogg') ? 'ogg' : 'webm';
+    formData.append('audio', blob, `answer.${audioExtension}`);
+    const socketTranscript = liveFinalTranscriptRef.current.trim();
+    if (socketTranscript) {
+      formData.append('liveTranscript', socketTranscript);
+    }
+    // This answer's own camera tally (eye contact, calmness, posture, looking
+    // away); omitted without a camera or face, and the answer is then scored
+    // without camera data. Both modes.
+    const vision = visionTrackerRef.current?.takeAnswerSummary(Number(currentQuestion.order || index + 1));
+    if (vision) {
+      formData.append('vision', JSON.stringify(vision));
+    }
+
+    const response = await api.post(`/interview/${sessionId}/answer`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 60000,
+    });
+    audioBlobRef.current = null;
+    return { response, socketTranscript };
+  };
+
   const handleNext = async () => {
     if (!currentQuestion || submitting) return;
 
+    const submitStartedAt = performance.now();
+    const nextWasPrefetched = Boolean(questions[index + 1]);
     stopAllSpeech();
     setSubmitting(true);
     try {
@@ -1066,20 +1126,15 @@ const InterviewSession = () => {
         return;
       }
 
-      const formData = new FormData();
-      formData.append('questionId', currentQuestion.questionId);
-      formData.append('duration', String(elapsed));
-      const audioExtension = blob.type.includes('ogg') ? 'ogg' : 'webm';
-      formData.append('audio', blob, `answer.${audioExtension}`);
-      const socketTranscript = liveFinalTranscriptRef.current.trim();
-      if (socketTranscript) {
-        formData.append('liveTranscript', socketTranscript);
+      const { response, socketTranscript } = await submitAnswerRequest(blob);
+      if (process.env.NODE_ENV !== 'production' && response.data.nextQuestion) {
+        // Dev-only timing: the wait the user actually sees between pressing
+        // submit and the next question being ready.
+        console.debug(
+          `[PrepPilot timing] submit -> next question ready: ${Math.round(performance.now() - submitStartedAt)} ms `
+          + `(next question ${nextWasPrefetched ? 'was prefetched' : 'generated during submit'})`
+        );
       }
-
-      const response = await api.post(`/interview/${sessionId}/answer`, formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-        timeout: 60000,
-      });
 
       const transcript = (response.data.serverTranscript || response.data.transcript || socketTranscript || '').trim();
       setAnswerText(transcript);
@@ -1099,7 +1154,6 @@ const InterviewSession = () => {
         setTotalQuestions(Number(response.data.totalQuestions));
         sessionStorage.setItem('totalQuestions', String(response.data.totalQuestions));
       }
-      audioBlobRef.current = null;
 
       if (response.data.nextQuestion) {
         setQuestions((current) => {
@@ -1118,11 +1172,31 @@ const InterviewSession = () => {
   };
 
   const endInterview = async () => {
-    if (isRecording) await stopRecordingAsync();
+    // An answer recorded (or still recording) for the current question gets
+    // saved and evaluated like any other — ending must not discard it.
+    // After Next/Finish already submitted, audioBlobRef is null and this
+    // is a no-op.
+    const blob = isRecording ? await stopRecordingAsync() : audioBlobRef.current;
+    if (blob && blob.size > 1000 && currentQuestion) {
+      setSubmitting(true);
+      try {
+        await submitAnswerRequest(blob);
+      } catch (err) {
+        setToast({ type: 'error', message: err.response?.data?.message || 'Your last answer could not be saved.' });
+      } finally {
+        setSubmitting(false);
+      }
+    }
     stopLivePcmStream();
-    stopVisionTracking();
+    const finalVisionFlush = stopVisionTracking();
     closeLiveTranscriptSocket();
     stopAllSpeech();
+    // Let the final vision window reach the backend before /end scores the
+    // session, but never let a slow or failed request hold up ending.
+    await Promise.race([
+      finalVisionFlush.catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, FINAL_VISION_FLUSH_TIMEOUT_MS)),
+    ]);
     try {
       await api.post(`/interview/${sessionId}/end`);
       router.push(`/interview/${sessionId}/summary`);
@@ -1325,7 +1399,7 @@ const InterviewSession = () => {
       <footer className="session-bar">
         <strong>{isTutor ? `Elapsed ${elapsedLabel}` : `Question timer ${countdown}s`}</strong>
         <div>
-          <button type="button" className="secondary-button danger-outline" onClick={endInterview}>
+          <button type="button" className="secondary-button danger-outline" onClick={endInterview} disabled={submitting}>
             End Interview
           </button>
           <button

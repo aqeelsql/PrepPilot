@@ -30,5 +30,11 @@
 #     "emotionDistribution": {"neutral": int, "confident": int,
 #                              "nervous": int, "stressed": int},  # percentages, sum ~100
 #     "nervousnessScore": int (0..100),
+#     "nervousnessSubscores": {"blink_rate": int, "brow_tension": int,
+#                              "gaze_aversion": int},  # each 0..100
 #     "windowCount": int,
 #   }
+#
+# When no window was ever recorded (camera denied / never saw a face) there
+# is no aggregate at all: interview.service writes these score fields as
+# null with visionTracked = false — never a placeholder number.

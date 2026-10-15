@@ -4,11 +4,16 @@ import re
 from groq import Groq
 
 from ...config import settings
+from . import evaluator as _evaluator
 from . import resume_parser as _resume_parser
 from .tts import text_to_speech as _text_to_speech
 
 client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 GROQ_MODEL = settings.GROQ_MODEL
+# Per generation API call; the judge loop's QUESTION_LOOP_BUDGET_S is the
+# real bound on time spent per question (see judge.py).
+GENERATION_TIMEOUT_S = 8
+GENERATION_MAX_TOKENS = 1000
 
 
 class QuestionGenerationError(RuntimeError):
@@ -175,6 +180,28 @@ Return ONLY the bullet list, nothing else."""
 
 
 def generate_question(job_role, job_description, previous_questions, resume_summary="", job_keywords=""):
+    """Question text only (the fixed fallback when the LLM fails). The
+    interview uses judge.generate_checked_question instead."""
+    text, _is_fallback = generate_question_result(job_role, job_description, previous_questions, resume_summary, job_keywords)
+    return text
+
+
+def _avoid_block(avoid):
+    """Rejected questions from the judge loop (question, reason), so a
+    regeneration doesn't produce the same bad question again."""
+    if not avoid:
+        return ""
+    lines = "\n".join(f"- {question} (rejected: {reason})" for question, reason in avoid)
+    return f"""
+
+These questions were rejected and must not be repeated:
+{lines}
+Write a different question based on the role, job description or resume."""
+
+
+def generate_question_result(job_role, job_description, previous_questions, resume_summary="", job_keywords="", avoid=None):
+    """Returns (question_text, is_fallback). `avoid`: up to the last 3
+    (question, reason) pairs rejected by the question judge."""
 
     previous_questions = previous_questions or []
     if previous_questions:
@@ -249,7 +276,7 @@ Generate exactly ONE new interview question that:
 - Is concise and suitable for a spoken voice interview
 - Tests real knowledge or experience
 
-Return ONLY the question. No preamble, no numbering."""
+Return ONLY the question. No preamble, no numbering.{_avoid_block(avoid)}"""
 
     max_retries = 3
 
@@ -264,8 +291,13 @@ Return ONLY the question. No preamble, no numbering."""
                     },
                     {"role": "user", "content": prompt}
                 ],
-                max_tokens=300,
-                temperature=0.7
+                # gpt-oss spends hidden reasoning tokens first; 300 was measured
+                # truncating to EMPTY output once a session had ~6 questions
+                # (every later question became a fixed fallback). Measured need:
+                # 192-458 tokens; 1000 leaves ~2x headroom.
+                max_tokens=GENERATION_MAX_TOKENS,
+                temperature=0.7,
+                timeout=GENERATION_TIMEOUT_S,
             )
 
             question = response.choices[0].message.content.strip()
@@ -286,7 +318,7 @@ Return ONLY the question. No preamble, no numbering."""
                 continue
 
             print(f"[Question Generator] Generated: {question}")
-            return question
+            return question, False
 
         except Exception as e:
             print(f"[Question Generator] Error attempt {attempt + 1}: {type(e).__name__}: {e}")
@@ -294,6 +326,14 @@ Return ONLY the question. No preamble, no numbering."""
 
     # Fallback — never block the interview
     print("[Question Generator] All retries failed — using fallback")
+    return fallback_question(job_role, previous_questions), True
+
+
+def fallback_question(job_role, previous_questions):
+    """The fixed fallback for the next position, skipping any already asked
+    in this session (a repeat would make interview._ensure_questions stop).
+    Used for LLM failure and for an exhausted question-judge loop."""
+    previous_questions = previous_questions or []
     fallbacks = [
         f"Can you describe your most relevant experience for the {job_role} position?",
         f"What are the key technical skills you bring to this {job_role} role?",
@@ -304,9 +344,12 @@ Return ONLY the question. No preamble, no numbering."""
         f"How do you stay current with new developments in your field?",
         f"Describe your workflow when you start a new project from scratch."
     ]
-    used = len(previous_questions)
-    return fallbacks[used] if used < len(fallbacks) else \
-        f"What makes you a strong candidate for the {job_role} position?"
+    asked = set(previous_questions)
+    candidates = fallbacks[len(previous_questions):] + fallbacks[: len(previous_questions)]
+    return next(
+        (question for question in candidates if question not in asked),
+        f"What makes you a strong candidate for the {job_role} position?",
+    )
 
 
 # ---- cross-module entry points (called by `user` and `interview`) --------
@@ -317,3 +360,15 @@ def parse_and_summarize_resume(file_bytes: bytes, filename: str, job_role: str =
 
 def synthesize_speech(text: str) -> str:
     return _text_to_speech(text)
+
+
+def generate_checked_question(job_role, job_description, previous_questions, resume_summary="", job_keywords="", session_id=None, question_index=None):
+    """Next interview question, checked by the question judge; see judge.py."""
+    from . import judge  # judge imports this module
+
+    return judge.generate_checked_question(job_role, job_description, previous_questions, resume_summary, job_keywords, session_id, question_index)
+
+
+def evaluate_answer(job_role, question, answer_text, job_description="", resume_summary="", difficulty=None, log_context=None):
+    """LLM judgement of one answer's substance; see evaluator.py."""
+    return _evaluator.evaluate_answer(job_role, question, answer_text, job_description, resume_summary, difficulty, log_context)

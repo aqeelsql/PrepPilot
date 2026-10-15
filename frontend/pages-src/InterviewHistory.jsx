@@ -36,7 +36,7 @@ const InterviewHistory = () => {
       <section className="stats-grid">
         {[
           ['Total Sessions', data?.summary?.totalSessions || 0],
-          ['Avg Score (Est.)', `${data?.summary?.avgScore || 0}%`],
+          ['Avg Score (estimate)', data?.summary?.avgScore == null ? 'Not available' : `${data.summary.avgScore}%`],
           ['Tutor Sessions', data?.summary?.tutorSessions || 0],
           ['Mock Sessions', data?.summary?.mockSessions || 0],
         ].map(([label, value]) => (
@@ -79,8 +79,8 @@ const InterviewHistory = () => {
                     <th>Job Role</th>
                     <th>Mode</th>
                     <th>Duration</th>
-                    <th>Confidence (Est.)</th>
-                    <th>Overall Score (Est.)</th>
+                    <th>Confidence (estimate)</th>
+                    <th>Overall Score (estimate)</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -91,8 +91,8 @@ const InterviewHistory = () => {
                       <td>{item.jobRole}</td>
                       <td><span className={`mode-badge mode-badge--${item.mode}`}>{item.mode}</span></td>
                       <td>{Math.round(item.duration / 60)} min</td>
-                      <td>{item.confidenceScore}%</td>
-                      <td>{item.overallScore}%</td>
+                      <td>{item.confidenceScore == null ? 'Not available' : `${item.confidenceScore}%`}</td>
+                      <td>{item.overallScore == null ? 'Not available' : `${item.overallScore}%`}</td>
                       <td><Link href={`/interview/${item._id}/report`}>View Report</Link></td>
                     </tr>
                   ))}

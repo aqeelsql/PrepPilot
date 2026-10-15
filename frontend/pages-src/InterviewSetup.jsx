@@ -72,9 +72,15 @@ const InterviewSetup = () => {
       formData.append('jobDescription', jobDescription);
       if (resume && !useExisting) formData.append('resumeFile', resume);
 
+      const setupStartedAt = performance.now();
       const response = await api.post('/interview/setup', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
+      if (process.env.NODE_ENV !== 'production') {
+        // Dev-only timing: the first question has no prefetch, so its full
+        // generation (+ question judge) is inside this request.
+        console.debug(`[PrepPilot timing] first question ready: ${Math.round(performance.now() - setupStartedAt)} ms (setup request, no prefetch)`);
+      }
       sessionStorage.setItem('sessionId', response.data.sessionId);
       sessionStorage.removeItem('firstQuestion');
       sessionStorage.removeItem('totalQuestions');

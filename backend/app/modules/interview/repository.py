@@ -16,14 +16,18 @@ class InterviewSessionRepository:
             "mode": "tutor",
             "status": "setup",
             "duration": 0,
-            "overallScore": 0,
-            "confidenceScore": 0,
-            "communicationScore": 0,
-            "answerQuality": 0,
-            "speechPace": 0,
+            # Null until real answers are scored (shared/scoring.py) — never
+            # a placeholder number.
+            "overallScore": None,
+            "confidenceScore": None,
+            "communicationScore": None,
+            "answerQuality": None,
+            "speechPace": None,
             "fillerWordCount": 0,
-            "eyeContactScore": 0,
-            "postureScore": 0,
+            "eyeContactScore": None,
+            "postureScore": None,
+            "nervousnessScore": None,
+            "nervousnessSubscores": None,
             "visionTracked": False,
             "weakAreas": [],
             "questions": [],
@@ -104,6 +108,10 @@ class QuestionRepository:
         return list(cls.collection().find({"sessionId": sid}).sort("order", 1))
 
     @classmethod
+    def find_by_id(cls, question_id):
+        return cls.collection().find_one({"_id": question_id})
+
+    @classmethod
     def update_by_id(cls, question_id, updates):
         updates["updatedAt"] = now_utc()
         cls.collection().update_one({"_id": question_id}, {"$set": updates})
@@ -124,6 +132,15 @@ class AnswerRepository:
         payload = {**data, "createdAt": now, "updatedAt": now}
         result = cls.collection().insert_one(payload)
         return cls.collection().find_one({"_id": result.inserted_id})
+
+    @classmethod
+    def find_by_id(cls, answer_id):
+        aid = object_id(answer_id) if isinstance(answer_id, str) else answer_id
+        return cls.collection().find_one({"_id": aid}) if aid else None
+
+    @classmethod
+    def update_by_id(cls, answer_id, updates):
+        cls.collection().update_one({"_id": answer_id}, {"$set": {**updates, "updatedAt": now_utc()}})
 
     @classmethod
     def find_for_session(cls, session_id):

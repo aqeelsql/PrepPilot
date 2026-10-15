@@ -21,12 +21,17 @@ const StatCard = ({ label, value, change }) => {
     <article className="stat-card">
       <span>{label}</span>
       <strong>{value}</strong>
-      <em className={positive ? 'badge badge--success' : 'badge badge--danger'}>
-        {positive ? 'Up' : 'Down'} {Math.abs(change || 0)}
-      </em>
+      {/* change is null when either week has no real score to compare */}
+      {change !== null && change !== undefined && (
+        <em className={positive ? 'badge badge--success' : 'badge badge--danger'}>
+          {positive ? 'Up' : 'Down'} {Math.abs(change)}
+        </em>
+      )}
     </article>
   );
 };
+
+const percentOrNA = (value) => (value === null || value === undefined ? 'Not available' : `${value}%`);
 
 const Dashboard = () => {
   const [data, setData] = useState(null);
@@ -68,16 +73,16 @@ const Dashboard = () => {
       </section>
 
       <section className="stats-grid">
-        <StatCard label="Avg Confidence (Est.)" value={`${stats.avgConfidence || 0}%`} change={weeklyChanges.confidence} />
+        <StatCard label="Avg Confidence (estimate)" value={percentOrNA(stats.avgConfidence)} change={weeklyChanges.confidence} />
         <StatCard label="Total Interviews" value={stats.totalInterviews || 0} change={weeklyChanges.interviews} />
-        <StatCard label="Communication Score (Est.)" value={`${stats.communicationScore || 0}%`} change={weeklyChanges.communication} />
-        <StatCard label="Answer Quality (Est.)" value={`${stats.answerQuality || 0}%`} change={weeklyChanges.answerQuality} />
+        <StatCard label="Communication Score (estimate)" value={percentOrNA(stats.communicationScore)} change={weeklyChanges.communication} />
+        <StatCard label="Content (AI estimate)" value={percentOrNA(stats.answerQuality)} change={weeklyChanges.answerQuality} />
       </section>
 
       <section className="dashboard-columns">
         <article className="panel panel--wide">
           <div className="panel-header">
-            <h3>Confidence Trend (Est.)</h3>
+            <h3>Confidence Trend (estimate)</h3>
             <span>Last 7 sessions</span>
           </div>
           <div className="chart-box">
@@ -93,13 +98,14 @@ const Dashboard = () => {
                   stroke="#02a95c"
                   strokeWidth={3}
                   dot={{ r: 5, fill: '#02a95c' }}
+                  connectNulls
                 />
               </LineChart>
             </ResponsiveContainer>
           </div>
         </article>
 
-        <article className="panel">
+        <article className="panel weak-areas-panel">
           <div className="panel-header">
             <h3>Areas to Improve</h3>
           </div>
@@ -141,7 +147,7 @@ const Dashboard = () => {
                   <td>{item.jobRole}</td>
                   <td><span className={`mode-badge mode-badge--${item.mode}`}>{item.mode}</span></td>
                   <td>{Math.round((item.duration || 0) / 60)} min</td>
-                  <td>{item.overallScore || 0}%</td>
+                  <td>{percentOrNA(item.overallScore)}</td>
                   <td><Link href={`/interview/${item._id}/report`}>View Report</Link></td>
                 </tr>
               ))}

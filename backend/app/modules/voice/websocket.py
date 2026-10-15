@@ -306,7 +306,9 @@ async def live_transcript_socket(websocket: WebSocket):
         except Exception:
             pass
         logger.info("Live transcript socket closed.")
-        sender_thread.join(timeout=1)
+        # Off the event loop: a blocking join here froze every other request
+        # (including the answer submit that follows this close) for up to 1 s.
+        await asyncio.to_thread(sender_thread.join, 1)
         try:
             await websocket.close()
         except Exception:

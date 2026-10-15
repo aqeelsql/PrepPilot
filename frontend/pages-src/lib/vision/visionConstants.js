@@ -20,11 +20,19 @@ export const EYE_BLINK_THRESHOLD = 0.5;
 export const SMILE_THRESHOLD = 0.22;
 export const BROW_TENSION_THRESHOLD = 0.18;
 
-// ---- eye contact (head-orientation proxy, NOT literal gaze tracking) --
-// Derived from nose-tip offset relative to inter-eye distance, converted to
-// an approximate degree measure via atan() — a landmark-geometry proxy, not
-// a calibrated head-pose angle. See landmarkGeometry.js.
-export const EYE_CONTACT_YAW_THRESHOLD_DEG = 15;
+// ---- eye contact = head facing the camera AND eyes looking at it --------
+// Head: real 3D yaw/pitch from FaceLandmarker's facial transformation
+// matrix (degrees, 0 = facing the camera straight on).
+export const HEAD_YAW_MAX_DEG = 20;
+export const HEAD_PITCH_MAX_DEG = 20;
+// Eyes: MediaPipe eyeLook* blendshapes (0..1, how far the eyes are rotated
+// in the head). Looking straight at the camera scores near 0 on all of
+// them; reading text low on a laptop screen pushes eyeLookDown up. Raise a
+// limit if eye contact reads "away" while the user is looking at the
+// camera; lower it if glances away still count as eye contact.
+export const GAZE_HORIZONTAL_MAX = 0.45;
+export const GAZE_UP_MAX = 0.5;
+export const GAZE_DOWN_MAX = 0.55;
 // A single glance away shouldn't trigger a nudge — only sustained aversion.
 export const GAZE_AWAY_SUSTAINED_SECONDS = 2;
 
@@ -56,6 +64,16 @@ export const POSTURE_NUDGE_COOLDOWN_SECONDS = 6;
 
 // ---- periodic summary window sent to the backend -----------------------
 export const SUMMARY_WINDOW_MS = 7000;
+
+// ---- per-answer summary (sent with each answer submission) -------------
+// Behaviour episodes counted in the report ("looked away 3 times, 8 s").
+// A condition must last at least this long to count as one episode, so a
+// glance or one bad frame doesn't.
+export const EPISODE_MIN_MS = {
+  gaze_away: 1000,
+  face_lost: 500,
+  posture_drift: 1000,
+};
 
 // ---- continuous on-screen status readout (expression/smiling/eye contact)
 // Separate from the sustained nudges above — this updates frequently so the

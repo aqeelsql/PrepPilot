@@ -25,8 +25,17 @@ def _new_accumulator() -> dict:
         "eyes_closed_sum": 0.0,
         "nervousness_sum": 0.0,
         "posture_flag_total": 0,
+        "subscore_sums": {"blink_rate": 0.0, "brow_tension": 0.0, "gaze_aversion": 0.0},
         "expression_counts": {"neutral": 0.0, "confident": 0.0, "nervous": 0.0, "stressed": 0.0},
     }
+
+
+def _copy(accumulator: dict) -> dict:
+    return dict(
+        accumulator,
+        expression_counts=dict(accumulator["expression_counts"]),
+        subscore_sums=dict(accumulator["subscore_sums"]),
+    )
 
 
 def add_window(session_id: str, window: dict) -> dict:
@@ -39,16 +48,18 @@ def add_window(session_id: str, window: dict) -> dict:
         accumulator["eyes_closed_sum"] += window["eyes_closed_ratio"]
         accumulator["nervousness_sum"] += window["nervousness_score"]
         accumulator["posture_flag_total"] += window["posture_flag_count"]
+        for name, value in window["nervousness_subscores"].items():
+            accumulator["subscore_sums"][name] += value
         for expression, ratio in window["expression_distribution"].items():
             if expression in accumulator["expression_counts"]:
                 accumulator["expression_counts"][expression] += ratio
-        return dict(accumulator, expression_counts=dict(accumulator["expression_counts"]))
+        return _copy(accumulator)
 
 
 def get_accumulator(session_id: str) -> dict | None:
     with _lock:
         accumulator = _sessions.get(str(session_id))
-        return dict(accumulator, expression_counts=dict(accumulator["expression_counts"])) if accumulator else None
+        return _copy(accumulator) if accumulator else None
 
 
 def clear_session(session_id: str) -> None:

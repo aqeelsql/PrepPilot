@@ -11,7 +11,41 @@ export const blendshapeScore = (blendshapes, categoryName) => {
   return category ? category.score : 0;
 };
 
-// Head-yaw proxy: how far the nose tip sits off the midpoint between the
+// Real head rotation from FaceLandmarker's facial transformation matrix
+// (canonical face -> camera space; ~identity rotation when facing the
+// camera). Z-Y-X Euler decomposition. Callers only threshold the
+// magnitudes, so row- vs column-major `data` doesn't matter: the transpose
+// just flips signs in the small-angle range that matters here.
+export const headPoseDegrees = (matrix) => {
+  const m = matrix?.data;
+  if (!m || m.length < 16) return null;
+  const r = (row, col) => m[col * 4 + row];
+  const toDeg = 180 / Math.PI;
+  let pitch = Math.atan2(r(2, 1), r(2, 2)) * toDeg;
+  // Fold a 180-degree axis flip back into [-90, 90] so "facing the camera"
+  // reads ~0 regardless of the canonical model's forward axis.
+  if (pitch > 90) pitch -= 180;
+  if (pitch < -90) pitch += 180;
+  return {
+    yaw: Math.asin(Math.max(-1, Math.min(1, -r(2, 0)))) * toDeg,
+    pitch,
+  };
+};
+
+// Eye-in-head gaze from blendshapes. `horizontal` pairs one eye's "out"
+// with the other eye's "in" (both rotate the same way), so its sign is the
+// gaze direction and its magnitude how far off-center the eyes are.
+export const eyeGaze = (blendshapes) => {
+  const s = (name) => blendshapeScore(blendshapes, name);
+  return {
+    horizontal: (s('eyeLookOutLeft') - s('eyeLookInLeft') + s('eyeLookInRight') - s('eyeLookOutRight')) / 2,
+    up: (s('eyeLookUpLeft') + s('eyeLookUpRight')) / 2,
+    down: (s('eyeLookDownLeft') + s('eyeLookDownRight')) / 2,
+  };
+};
+
+// Fallback head-yaw proxy, used only if the transformation matrix is
+// missing: how far the nose tip sits off the midpoint between the
 // outer eye corners, relative to inter-eye distance, mapped through atan()
 // for a monotonic degree-like measure. This is head orientation, NOT gaze —
 // looking at the camera with eyes only (no head turn) still reads as "facing

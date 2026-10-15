@@ -67,9 +67,13 @@ def paginate(total, page, limit):
 
 
 def average(items, key):
-    values = [item.get(key, 0) for item in items if item.get(key) is not None]
-    return round(sum(values) / len(values)) if values else 0
+    """Mean of the non-null values; None when there are none (never 0 —
+    a missing score must not read as a real zero)."""
+    values = [item[key] for item in items if isinstance(item.get(key), (int, float)) and not isinstance(item.get(key), bool)]
+    return round(sum(values) / len(values)) if values else None
 
 
 def change(current, previous):
-    return round((current or 0) - (previous or 0))
+    if current is None or previous is None:
+        return None
+    return round(current - previous)

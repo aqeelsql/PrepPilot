@@ -8,7 +8,8 @@
 // backend/app/modules/voice/live_tracker.py's pace/pause/tone tracking: no
 // trained emotion-recognition model, just named threshold constants over
 // MediaPipe's pretrained FaceLandmarker output (landmarks + blendshapes).
-// "Eye contact" is a head-orientation proxy, not literal gaze tracking, and
+// "Eye contact" requires both a real 3D head pose facing the camera and the
+// eyes themselves looking at it (eyeLook* blendshapes), and
 // "posture" is a face-bounding-box proxy, not true body posture (that would
 // need PoseLandmarker, out of scope here) — see visionConstants.js.
 // Nervousness is an inspectable weighted heuristic (sub-scores are always
@@ -17,7 +18,7 @@
 
 import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
 import * as C from './visionConstants';
-import { blendshapeScore, estimateYawDegrees, faceBoundingBox } from './landmarkGeometry';
+import { blendshapeScore, estimateYawDegrees, eyeGaze, faceBoundingBox, headPoseDegrees } from './landmarkGeometry';
 
 // Loaded once per browser tab and reused across interview sessions/questions
 // — the model asset is a few MB, no reason to refetch/reinitialize it for
@@ -30,6 +31,7 @@ const getFaceLandmarker = () => {
         baseOptions: { modelAssetPath: C.MODEL_ASSET_PATH, delegate: 'GPU' },
         runningMode: 'VIDEO',
         outputFaceBlendshapes: true,
+        outputFacialTransformationMatrixes: true,
         numFaces: 1,
       })
     );
@@ -49,6 +51,13 @@ const classifyExpression = ({ smileScore, browTension, eyeContact }) => {
   return 'neutral';
 };
 
+const isEyeContact = (head, gaze) =>
+  Math.abs(head.yaw) <= C.HEAD_YAW_MAX_DEG &&
+  Math.abs(head.pitch) <= C.HEAD_PITCH_MAX_DEG &&
+  Math.abs(gaze.horizontal) <= C.GAZE_HORIZONTAL_MAX &&
+  gaze.up <= C.GAZE_UP_MAX &&
+  gaze.down <= C.GAZE_DOWN_MAX;
+
 const emptyWindow = () => ({
   windowStart: Date.now(),
   frames: 0,
@@ -60,6 +69,34 @@ const emptyWindow = () => ({
   postureFlagCount: 0,
   expressionCounts: { neutral: 0, confident: 0, nervous: 0, stressed: 0 },
 });
+
+const EPISODE_TYPES = Object.keys(C.EPISODE_MIN_MS);
+const emptyEvents = () => Object.fromEntries(EPISODE_TYPES.map((type) => [type, { count: 0, total_ms: 0 }]));
+
+// Everything since the current question was shown, sent with that answer's
+// submission so each answer is scored on its own camera data.
+const emptyAnswer = () => ({
+  ...emptyWindow(),
+  startedAt: Date.now(),
+  faceLostFrames: 0,
+  events: emptyEvents(),
+});
+
+const addFrame = (acc, { eyeContact, eyesClosed, nervousnessScore, blinkRateSubscore, browSubscore, expression, driftOnset }) => {
+  acc.frames += 1;
+  if (eyeContact) acc.eyeContactFrames += 1;
+  if (eyesClosed) acc.eyesClosedFrames += 1;
+  acc.nervousnessSum += nervousnessScore;
+  acc.blinkRateSum += blinkRateSubscore;
+  acc.browTensionSum += browSubscore;
+  acc.expressionCounts[expression] += 1;
+  // One count per sustained drift, not per drifted frame: counting frames
+  // made a 3 s lean cost ~80 posture points at ~7 fps.
+  if (driftOnset) acc.postureFlagCount += 1;
+};
+
+const expressionShares = (acc) =>
+  Object.fromEntries(C.EXPRESSIONS.map((expression) => [expression, acc.expressionCounts[expression] / acc.frames]));
 
 export class VisionSessionTracker {
   constructor({ onSummary, onNudge, onStatus } = {}) {
@@ -80,6 +117,7 @@ export class VisionSessionTracker {
     this.baselineBBox = null;
     this.blinkTimestamps = [];
     this.wasEyeClosed = false;
+    this.lastEyeContact = true;
     this.gazeAwaySinceMs = null;
     this.postureDriftStreak = 0;
     this.lastGazeNudgeAtMs = 0;
@@ -87,6 +125,8 @@ export class VisionSessionTracker {
     this.lastStatusEmitAtMs = 0;
 
     this.window = emptyWindow();
+    this.answer = emptyAnswer();
+    this.openEpisodes = {}; // type -> start ms of a condition currently holding
   }
 
   async start(videoEl) {
@@ -96,6 +136,7 @@ export class VisionSessionTracker {
     if (!this.videoEl) return; // stop() may have been called while awaiting the model
     this.running = true;
     this.window = emptyWindow();
+    this.answer = emptyAnswer();
     this.summaryTimer = setInterval(() => this._flushSummary(), C.SUMMARY_WINDOW_MS);
     this.sampleTimer = setInterval(() => this._sample(), C.SAMPLE_INTERVAL_MS);
   }
@@ -107,7 +148,63 @@ export class VisionSessionTracker {
     this.sampleTimer = null;
     this.summaryTimer = null;
     this.videoEl = null;
-    this._flushSummary();
+    // Resolves once the final window's POST settles (or immediately when
+    // there's nothing to send), so the caller can wait for it before ending
+    // the interview — otherwise the backend scores without the last window.
+    return Promise.resolve(this._flushSummary());
+  }
+
+  // Starts a new per-answer tally (call when a new question is shown).
+  markAnswerBoundary() {
+    this.takeAnswerSummary(null);
+  }
+
+  // Per-answer summary for the answer being submitted, then starts a fresh
+  // tally. Episodes still open are closed here (and reopened, so anything
+  // that continues belongs to the next answer). null when no face was seen
+  // at all — the backend then scores the answer without camera data.
+  takeAnswerSummary(questionIndex) {
+    const nowMs = Date.now();
+    for (const type of Object.keys(this.openEpisodes)) {
+      this._closeEpisode(type, nowMs);
+      this.openEpisodes[type] = nowMs;
+    }
+    const answer = this.answer;
+    this.answer = emptyAnswer();
+    const { frames } = answer;
+    if (!frames) return null;
+    return {
+      question_index: questionIndex,
+      duration_ms: nowMs - answer.startedAt,
+      frames_sampled: frames,
+      face_visible_ratio: frames / (frames + answer.faceLostFrames),
+      eye_contact_ratio: answer.eyeContactFrames / frames,
+      eyes_closed_ratio: answer.eyesClosedFrames / frames,
+      nervousness_score: answer.nervousnessSum / frames,
+      nervousness_subscores: {
+        blink_rate: answer.blinkRateSum / frames,
+        brow_tension: answer.browTensionSum / frames,
+        gaze_aversion: 1 - answer.eyeContactFrames / frames,
+      },
+      expression_distribution: expressionShares(answer),
+      posture_drift_count: answer.postureFlagCount,
+      events: answer.events,
+    };
+  }
+
+  _setEpisode(type, active, nowMs) {
+    const open = this.openEpisodes[type] !== undefined;
+    if (active && !open) this.openEpisodes[type] = nowMs;
+    if (!active && open) this._closeEpisode(type, nowMs);
+  }
+
+  _closeEpisode(type, nowMs) {
+    const durationMs = nowMs - this.openEpisodes[type];
+    delete this.openEpisodes[type];
+    if (durationMs >= C.EPISODE_MIN_MS[type]) {
+      this.answer.events[type].count += 1;
+      this.answer.events[type].total_ms += durationMs;
+    }
   }
 
   _blinkRateSubscore(nowMs) {
@@ -145,7 +242,7 @@ export class VisionSessionTracker {
         nowMs - this.lastGazeNudgeAtMs >= C.GAZE_NUDGE_COOLDOWN_SECONDS * 1000
       ) {
         this.lastGazeNudgeAtMs = nowMs;
-        this.onNudge({ issue: 'gaze_away', detail: 'Try to maintain eye contact with the camera.' });
+        this.onNudge({ issue: 'gaze_away', detail: 'Maintain eye contact: look at the camera.' });
       }
     } else {
       this.gazeAwaySinceMs = null;
@@ -182,6 +279,10 @@ export class VisionSessionTracker {
       // immediately fire a stale nudge.
       this.gazeAwaySinceMs = null;
       this.postureDriftStreak = 0;
+      this.answer.faceLostFrames += 1;
+      this._setEpisode('face_lost', true, nowMs);
+      this._setEpisode('gaze_away', false, nowMs);
+      this._setEpisode('posture_drift', false, nowMs);
       if (nowMs - this.lastStatusEmitAtMs >= C.STATUS_UPDATE_INTERVAL_MS) {
         this.lastStatusEmitAtMs = nowMs;
         this.onStatus({ faceDetected: false });
@@ -196,8 +297,11 @@ export class VisionSessionTracker {
         blendshapeScore(blendshapes, 'browInnerUp')) /
       3;
     const eyesClosed = blinkScore > C.EYE_BLINK_THRESHOLD;
-    const yawDeg = estimateYawDegrees(landmarks);
-    const eyeContact = Math.abs(yawDeg) <= C.EYE_CONTACT_YAW_THRESHOLD_DEG;
+    const head = headPoseDegrees(result.facialTransformationMatrixes?.[0]) || { yaw: estimateYawDegrees(landmarks), pitch: 0 };
+    // Closed eyes have no gaze (and a blink spikes eyeLookDown), so hold
+    // the last reading through a blink instead of flickering to "away".
+    const eyeContact = eyesClosed ? this.lastEyeContact : isEyeContact(head, eyeGaze(blendshapes));
+    this.lastEyeContact = eyeContact;
     const bbox = faceBoundingBox(landmarks);
 
     this._trackBlink(eyesClosed, nowMs);
@@ -220,14 +324,20 @@ export class VisionSessionTracker {
       this.onStatus({ faceDetected: true, expression, smiling, eyeContact, eyesClosed, browTense, postureFlagged });
     }
 
-    this.window.frames += 1;
-    if (eyeContact) this.window.eyeContactFrames += 1;
-    if (eyesClosed) this.window.eyesClosedFrames += 1;
-    this.window.nervousnessSum += nervousnessScore;
-    this.window.blinkRateSum += blinkRateSubscore;
-    this.window.browTensionSum += browSubscore;
-    this.window.expressionCounts[expression] += 1;
-    if (postureFlagged) this.window.postureFlagCount += 1;
+    const frame = {
+      eyeContact,
+      eyesClosed,
+      nervousnessScore,
+      blinkRateSubscore,
+      browSubscore,
+      expression,
+      driftOnset: postureFlagged && this.postureDriftStreak === C.POSTURE_SUSTAINED_FRAMES,
+    };
+    addFrame(this.window, frame);
+    addFrame(this.answer, frame);
+    this._setEpisode('face_lost', false, nowMs);
+    this._setEpisode('gaze_away', !eyeContact, nowMs);
+    this._setEpisode('posture_drift', postureFlagged, nowMs);
 
     // Nudges are always computed regardless of mode (cheap, local, and the
     // aggregated data feeds the report either way) — the caller decides
@@ -239,16 +349,14 @@ export class VisionSessionTracker {
     const { frames } = this.window;
     if (frames === 0) {
       this.window = emptyWindow();
-      return;
+      return undefined;
     }
-    const expressionDistribution = Object.fromEntries(
-      C.EXPRESSIONS.map((expression) => [expression, this.window.expressionCounts[expression] / frames])
-    );
+    const expressionDistribution = expressionShares(this.window);
     const dominantExpression = C.EXPRESSIONS.reduce((best, expression) =>
       expressionDistribution[expression] > expressionDistribution[best] ? expression : best
     , C.EXPRESSIONS[0]);
 
-    this.onSummary({
+    const summary = {
       window_start: this.window.windowStart / 1000,
       window_end: Date.now() / 1000,
       frames_sampled: frames,
@@ -263,8 +371,9 @@ export class VisionSessionTracker {
         gaze_aversion: 1 - this.window.eyeContactFrames / frames,
       },
       posture_flag_count: this.window.postureFlagCount,
-    });
+    };
 
     this.window = emptyWindow();
+    return this.onSummary(summary);
   }
 }

@@ -15,25 +15,19 @@ model. Keep the wording and the code framed that way.
 import aubio
 import numpy as np
 
-# ---- tunable thresholds (tune after testing with real recordings) --------
+from ...shared.scoring_constants import FILLER_PHRASES, FILLER_WORDS, LONG_PAUSE_S, PACE_WPM_HIGH, PACE_WPM_LOW
 
-PAUSE_THRESHOLD_SECONDS = 2.5
+# ---- tunable thresholds (tune after testing with real recordings) --------
+# The filler lists, long-pause threshold and pace range are shared with
+# scoring (shared/scoring_constants.py) so a live nudge and the report
+# always agree on what counts.
+
+PAUSE_THRESHOLD_SECONDS = LONG_PAUSE_S
 
 PACE_WINDOW_SECONDS = 10.0
 PACE_MIN_WINDOW_SECONDS = 3.0  # don't compute pace off less than this much speech
-PACE_WPM_LOW = 110
-PACE_WPM_HIGH = 160
 PACE_SUSTAINED_SECONDS = 6.0  # pace must stay out of range this long before flagging
 PACE_RENOTIFY_SECONDS = 12.0  # don't re-flag the same sustained pace issue more often than this
-
-FILLER_WORDS = {
-    "um", "umm", "uh", "uhh", "erm", "hmm", "hm",
-    "ah", "er", "err", "mm", "mmm", "huh",
-    "like", "basically", "actually", "literally",
-}
-FILLER_PHRASES = {
-    "you know", "i mean", "sort of", "kind of", "so yeah",
-}
 
 PITCH_SAMPLE_RATE = 16000
 PITCH_BUF_SIZE = 2048

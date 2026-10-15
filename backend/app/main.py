@@ -1,4 +1,9 @@
 import logging
+import sys
+
+# Windows consoles default to cp1252; LLM output (e.g. U+2011 hyphens) would
+# make print() raise inside question-generation try blocks and force fallbacks.
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError

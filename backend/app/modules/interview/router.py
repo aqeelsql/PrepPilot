@@ -1,6 +1,6 @@
 import asyncio
 
-from fastapi import APIRouter, Body, Depends, File, Form, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, UploadFile
 
 from ..user.dependencies import get_current_user
 from . import service
@@ -72,10 +72,17 @@ async def partial_transcript(session_id: str, current_user: dict = Depends(get_c
 @router.post("/{session_id}/answer")
 async def submit_answer(
     session_id: str,
+    background_tasks: BackgroundTasks,
     current_user: dict = Depends(get_current_user),
     questionId: str = Form(default=""),
     question_id: str = Form(default=""),
-    duration: str = Form(default="0"),
+    # This answer's recording length in seconds, plus browser-clock
+    # timestamps for response latency (question audio end, recording start).
+    duration: str = Form(default=""),
+    questionEndMs: str = Form(default=""),
+    recordingStartMs: str = Form(default=""),
+    # Per-answer camera summary (JSON) from the browser tracker; optional.
+    vision: str = Form(default=""),
     liveTranscript: str = Form(default=""),
     live_transcript: str = Form(default=""),
     transcript: str = Form(default=""),
@@ -91,7 +98,7 @@ async def submit_answer(
     # event loop, this stalls every other concurrent connection on the
     # server, including the live-transcript WebSocket and a same-user
     # "End Interview" click, for the whole call.
-    return await asyncio.to_thread(
+    result, background_job = await asyncio.to_thread(
         service.submit_answer,
         current_user,
         session_id,
@@ -100,7 +107,15 @@ async def submit_answer(
         audio_bytes,
         audio_mimetype,
         duration,
+        questionEndMs or None,
+        recordingStartMs or None,
+        vision,
     )
+    # Transcription of the full recording, audio analysis and the LLM
+    # evaluation run after this response (with the next question) is sent,
+    # so submitting is near-instant.
+    background_tasks.add_task(background_job)
+    return result
 
 
 @router.post("/{session_id}/end")
@@ -133,6 +148,7 @@ async def start_voice_interview(
 
 @router.post("/answer")
 async def submit_voice_answer(
+    background_tasks: BackgroundTasks,
     current_user: dict = Depends(get_current_user),
     session_id: str = Form(default=""),
     sessionId: str = Form(default=""),
@@ -143,7 +159,10 @@ async def submit_voice_answer(
     file_storage = audio or file
     audio_bytes = await file_storage.read() if file_storage else None
     audio_mimetype = file_storage.content_type if file_storage else None
-    return service.submit_voice_answer(current_user, sessionId or session_id, audio_bytes, audio_mimetype, duration)
+    result = service.submit_voice_answer(current_user, sessionId or session_id, audio_bytes, audio_mimetype, duration)
+    if result.get("answerId"):
+        background_tasks.add_task(service.run_answer_evaluation, result["answerId"])
+    return result
 
 
 @router.post("/end")

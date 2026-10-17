@@ -14,11 +14,15 @@ retried. Everything is recorded in `question_judgements`.
 Time bound (per question): no new generation or judge call starts once
 QUESTION_LOOP_BUDGET_S has passed, so the worst case is the budget plus the
 one generation already in flight. That generation is the unchanged
-generator: up to 3 tries, each up to GENERATION_TIMEOUT_S per HTTP attempt
-with the SDK's default 2 retries, i.e. 20 s + 3 x 3 x 8 s ~= 92 s in the
-absolute worst case (a Groq outage). A judge call is never started past the
-deadline and is capped at JUDGE_TIMEOUT_S with no retries. Normal cost is
-one generation + one judge call (~1-2 s each).
+generator: up to GENERATION_RETRIES tries on GROQ_MODEL, then (if that model
+failed every time) up to GENERATION_FALLBACK_RETRIES more on
+GROQ_MODEL_FALLBACK — (3 + 2) tries total by default, each up to
+GENERATION_TIMEOUT_S per HTTP attempt with the SDK's default 2 retries, i.e.
+20 s + 5 x 3 x 8 s = 140 s in the absolute worst case (both models down). A
+judge call is never started past the deadline and is capped at
+JUDGE_TIMEOUT_S with no retries. Normal cost is one generation + one judge
+call (~1-2 s each); the fallback model is only reached when GROQ_MODEL is
+already failing, which is rare.
 """
 
 import json

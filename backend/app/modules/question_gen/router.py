@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 
+from ...config import settings
 from ...shared.errors import BadRequestError
 from ..user.dependencies import get_current_user
 from . import service
@@ -54,10 +55,8 @@ async def upload_resume_context(
 @interview_router.get("/test-llm")
 def test_llm():
     """Quick health check - confirms the LLM is reachable and generating questions. No auth, matches Flask."""
-    import os
-
-    key = os.getenv("GROQ_API_KEY", "")
-    model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    key = settings.GROQ_API_KEY
+    model = settings.GROQ_MODEL
     if not key:
         from fastapi.responses import JSONResponse
 

@@ -10,10 +10,18 @@ from .tts import text_to_speech as _text_to_speech
 
 client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 GROQ_MODEL = settings.GROQ_MODEL
+# Tried only after GROQ_MODEL has used up GENERATION_RETRIES attempts
+# (empty/too-short output, timeout, or any API error — e.g. that model is
+# rate-limited or Groq is degraded for it specifically). A different model
+# so it isn't necessarily hit by the same failure. Set
+# GROQ_MODEL_FALLBACK="" to disable and go straight to the static question.
+GROQ_MODEL_FALLBACK = settings.GROQ_MODEL_FALLBACK
 # Per generation API call; the judge loop's QUESTION_LOOP_BUDGET_S is the
 # real bound on time spent per question (see judge.py).
 GENERATION_TIMEOUT_S = 8
 GENERATION_MAX_TOKENS = 1000
+GENERATION_RETRIES = 3  # attempts on GROQ_MODEL before trying the fallback model
+GENERATION_FALLBACK_RETRIES = 2  # attempts on GROQ_MODEL_FALLBACK before the static question
 
 
 class QuestionGenerationError(RuntimeError):
@@ -278,18 +286,34 @@ Generate exactly ONE new interview question that:
 
 Return ONLY the question. No preamble, no numbering.{_avoid_block(avoid)}"""
 
-    max_retries = 3
+    system_message = f"You are a strict professional interviewer for {job_role}. Return only a single complete interview question ending with ?. No extra text."
 
+    question = _generate_with_model(GROQ_MODEL, system_message, prompt, GENERATION_RETRIES)
+    if question:
+        return question, False
+
+    if GROQ_MODEL_FALLBACK and GROQ_MODEL_FALLBACK != GROQ_MODEL:
+        print(f"[Question Generator] {GROQ_MODEL} failed all attempts — trying fallback model {GROQ_MODEL_FALLBACK}")
+        question = _generate_with_model(GROQ_MODEL_FALLBACK, system_message, prompt, GENERATION_FALLBACK_RETRIES)
+        if question:
+            return question, False
+
+    # Both models exhausted — never block the interview
+    print("[Question Generator] All models failed — using fixed fallback question")
+    return fallback_question(job_role, previous_questions), True
+
+
+def _generate_with_model(model, system_message, prompt, max_retries):
+    """One model's retry loop. Returns a validated question string, or None
+    if every attempt failed (empty/too-short output, timeout, API error) —
+    the caller then tries the next model or the fixed fallback question."""
     for attempt in range(max_retries):
         try:
             response = client.chat.completions.create(
-                model=GROQ_MODEL,
+                model=model,
                 messages=[
-                    {
-                        "role": "system",
-                        "content": f"You are a strict professional interviewer for {job_role}. Return only a single complete interview question ending with ?. No extra text."
-                    },
-                    {"role": "user", "content": prompt}
+                    {"role": "system", "content": system_message},
+                    {"role": "user", "content": prompt},
                 ],
                 # gpt-oss spends hidden reasoning tokens first; 300 was measured
                 # truncating to EMPTY output once a session had ~6 questions
@@ -304,7 +328,7 @@ Return ONLY the question. No preamble, no numbering.{_avoid_block(avoid)}"""
             question = question.strip('"').strip("'").strip()
 
             if not question:
-                print(f"[Question Generator] Empty on attempt {attempt + 1}, retrying...")
+                print(f"[Question Generator] Empty on {model} attempt {attempt + 1}, retrying...")
                 continue
 
             if not question.endswith("?"):
@@ -314,19 +338,17 @@ Return ONLY the question. No preamble, no numbering.{_avoid_block(avoid)}"""
                     question = question + "?"
 
             if len(question) < 10:
-                print(f"[Question Generator] Too short on attempt {attempt + 1}, retrying...")
+                print(f"[Question Generator] Too short on {model} attempt {attempt + 1}, retrying...")
                 continue
 
-            print(f"[Question Generator] Generated: {question}")
-            return question, False
+            print(f"[Question Generator] Generated ({model}): {question}")
+            return question
 
         except Exception as e:
-            print(f"[Question Generator] Error attempt {attempt + 1}: {type(e).__name__}: {e}")
+            print(f"[Question Generator] Error on {model} attempt {attempt + 1}: {type(e).__name__}: {e}")
             continue
 
-    # Fallback — never block the interview
-    print("[Question Generator] All retries failed — using fallback")
-    return fallback_question(job_role, previous_questions), True
+    return None
 
 
 def fallback_question(job_role, previous_questions):

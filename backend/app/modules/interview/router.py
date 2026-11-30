@@ -15,6 +15,8 @@ async def create_setup(
     job_role: str = Form(default=""),
     jobDescription: str = Form(default=""),
     job_description: str = Form(default=""),
+    startDifficulty: str = Form(default=""),
+    start_difficulty: str = Form(default=""),
     resumeFile: UploadFile | None = File(default=None),
     resume: UploadFile | None = File(default=None),
 ):
@@ -26,7 +28,13 @@ async def create_setup(
     # concurrent request (including the live-transcript WebSocket) for its
     # whole duration.
     return await asyncio.to_thread(
-        service.create_setup, current_user, jobRole or job_role, jobDescription or job_description, file_bytes, filename
+        service.create_setup,
+        current_user,
+        jobRole or job_role,
+        jobDescription or job_description,
+        file_bytes,
+        filename,
+        startDifficulty or start_difficulty,
     )
 
 

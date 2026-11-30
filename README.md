@@ -208,6 +208,20 @@ GET /api/interview/test-llm
 
 ---
 
+## 🎚 Adaptive Difficulty
+
+Optional, off by default. Picks the next question's difficulty from the candidate's recent Content scores by adding one instruction line to the question-generation prompt — no new model, no extra LLM call. See [docs/adaptive_difficulty.md](docs/adaptive_difficulty.md) for the full picture (band table, worked example, rollout steps, limitations).
+
+```env
+ADAPTIVE_MODE=off            # off | shadow (log only) | on
+ADAPTIVE_LOW=50               # average Content below this is "struggling"
+ADAPTIVE_HIGH=75              # average Content at/above this is "strong"
+ADAPTIVE_WINDOW=2             # number of recent answers averaged
+ADAPTIVE_WAIT_SECONDS=2.0     # max wait for the latest answer's evaluation
+```
+
+---
+
 ## 🧰 Tech Stack
 
 **Frontend**

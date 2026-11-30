@@ -37,6 +37,9 @@ const SCORE_LABELS = { confidence: 'Confidence (estimate)', communication: 'Comm
 // Scores that depend on the LLM evaluation (Communication uses its clarity
 // rating) are provisional until it lands.
 const EVALUATION_DEPENDENT = new Set(['communication', 'answerQuality', 'overall']);
+// Adaptive difficulty (backend question_gen/adaptive.py); null/undefined
+// when the feature was off for this question.
+const ADAPTIVE_BAND_LABELS = { low: 'Low', mid: 'Mid', high: 'High' };
 const REPORT_REFRESH_MS = 3000;
 const RATING_LABELS = { relevance: 'Relevance', correctness: 'Correctness', completeness: 'Completeness', clarity: 'Clarity' };
 const COMPONENT_LABELS = {
@@ -308,7 +311,14 @@ const PerformanceReport = () => {
           return (
           <div className="accordion-item" key={item.question}>
             <button onClick={() => toggleItem(index)}>
-              <span>Q{item.question}: {item.questionText}</span>
+              <span>
+                Q{item.question}: {item.questionText}
+                {ADAPTIVE_BAND_LABELS[item.adaptiveBand] && (
+                  <span className="badge badge--success accordion-band-badge">
+                    {ADAPTIVE_BAND_LABELS[item.adaptiveBand]} difficulty
+                  </span>
+                )}
+              </span>
               <strong>{item.answered === false ? 'Not answered' : `Content ${scoreText(item.answerScore, itemPending)}`}</strong>
             </button>
             {openItems.has(index) && (

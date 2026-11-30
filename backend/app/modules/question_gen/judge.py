@@ -193,9 +193,11 @@ def judge_question(role, jd, resume, question):
     return result
 
 
-def generate_checked_question(role, jd, previous_questions, resume="", job_keywords="", session_id=None, question_index=None):
+def generate_checked_question(role, jd, previous_questions, resume="", job_keywords="", session_id=None, question_index=None, adaptive_context=None):
     """Next interview question, judged against role / JD / resume. Always
-    returns a question (never raises for a rejection)."""
+    returns a question (never raises for a rejection). `adaptive_context`:
+    see question_gen/adaptive.py — passed straight through to the generator,
+    this loop's own retry/budget/judge behaviour is unchanged by it."""
     started = time.monotonic()
     deadline = started + QUESTION_LOOP_BUDGET_S
     rejected = []  # (question, reason) rejected in this loop only
@@ -215,7 +217,7 @@ def generate_checked_question(role, jd, previous_questions, resume="", job_keywo
 
     if not judge_enabled():
         gen_started = time.perf_counter()
-        question, _is_fallback = generator.generate_question_result(role, jd, previous_questions, resume, job_keywords)
+        question, _is_fallback = generator.generate_question_result(role, jd, previous_questions, resume, job_keywords, adaptive_context=adaptive_context)
         totals["gen_ms"] = round((time.perf_counter() - gen_started) * 1000)
         return finish(question, 1, "judge disabled")
 
@@ -225,7 +227,7 @@ def generate_checked_question(role, jd, previous_questions, resume="", job_keywo
 
         gen_started = time.perf_counter()
         question, is_fallback = generator.generate_question_result(
-            role, jd, previous_questions, resume, job_keywords, avoid=rejected[-AVOID_LAST_N:]
+            role, jd, previous_questions, resume, job_keywords, avoid=rejected[-AVOID_LAST_N:], adaptive_context=adaptive_context
         )
         gen_ms = round((time.perf_counter() - gen_started) * 1000)
         totals["gen_ms"] += gen_ms

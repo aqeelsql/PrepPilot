@@ -207,9 +207,20 @@ These questions were rejected and must not be repeated:
 Write a different question based on the role, job description or resume."""
 
 
-def generate_question_result(job_role, job_description, previous_questions, resume_summary="", job_keywords="", avoid=None):
+def _adaptive_block(adaptive_context):
+    """Appended verbatim when adaptive difficulty is on for this question;
+    empty string (no change at all) when it isn't — see question_gen/adaptive.py."""
+    if not adaptive_context:
+        return ""
+    return f"\n\n{adaptive_context}"
+
+
+def generate_question_result(job_role, job_description, previous_questions, resume_summary="", job_keywords="", avoid=None, adaptive_context=None):
     """Returns (question_text, is_fallback). `avoid`: up to the last 3
-    (question, reason) pairs rejected by the question judge."""
+    (question, reason) pairs rejected by the question judge. `adaptive_context`:
+    optional adaptive-difficulty instruction (question_gen/adaptive.py),
+    appended to the prompt only when given — None leaves the prompt
+    byte-for-byte identical to before adaptive difficulty existed."""
 
     previous_questions = previous_questions or []
     if previous_questions:
@@ -284,7 +295,7 @@ Generate exactly ONE new interview question that:
 - Is concise and suitable for a spoken voice interview
 - Tests real knowledge or experience
 
-Return ONLY the question. No preamble, no numbering.{_avoid_block(avoid)}"""
+Return ONLY the question. No preamble, no numbering.{_avoid_block(avoid)}{_adaptive_block(adaptive_context)}"""
 
     system_message = f"You are a strict professional interviewer for {job_role}. Return only a single complete interview question ending with ?. No extra text."
 
@@ -384,11 +395,11 @@ def synthesize_speech(text: str) -> str:
     return _text_to_speech(text)
 
 
-def generate_checked_question(job_role, job_description, previous_questions, resume_summary="", job_keywords="", session_id=None, question_index=None):
+def generate_checked_question(job_role, job_description, previous_questions, resume_summary="", job_keywords="", session_id=None, question_index=None, adaptive_context=None):
     """Next interview question, checked by the question judge; see judge.py."""
     from . import judge  # judge imports this module
 
-    return judge.generate_checked_question(job_role, job_description, previous_questions, resume_summary, job_keywords, session_id, question_index)
+    return judge.generate_checked_question(job_role, job_description, previous_questions, resume_summary, job_keywords, session_id, question_index, adaptive_context)
 
 
 def evaluate_answer(job_role, question, answer_text, job_description="", resume_summary="", difficulty=None, log_context=None):

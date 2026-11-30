@@ -1,17 +1,20 @@
 import functools
 import json
 import os
+import time
 from datetime import timezone
 
 from ...shared import scoring
 from ...shared import scoring_constants as K
 from ...shared.errors import BadRequestError, NotFoundError, ServiceUnavailableError, SpeechServiceError, UnprocessableEntityError
 from ...shared.utils import iso_date, now_utc, object_id
+from ..question_gen import adaptive
 from ..question_gen import service as question_gen_service
 from ..vision import service as vision_service
 from .repository import AnswerRepository, InterviewSessionRepository, QuestionRepository
 
 TOTAL_INTERVIEW_QUESTIONS = 8
+START_DIFFICULTIES = ("easy", "medium", "hard")
 
 
 def _context_label(job_description="", resume_summary=""):
@@ -54,6 +57,65 @@ def _persist_session_questions(session_id):
     return questions
 
 
+def _poll_pending_score(answer_id, wait_s):
+    """Wait up to wait_s (polling every 0.2s) for one pending evaluation to
+    resolve. Returns its Content score if it lands as "ok" in time, else None
+    — the caller then proceeds without it, never waiting longer. Never
+    raises: any repository error is treated the same as "didn't resolve"."""
+    deadline = time.monotonic() + wait_s
+    try:
+        while True:
+            answer = AnswerRepository.find_by_id(answer_id)
+            status = (answer.get("evaluation") or {}).get("status") if answer else None
+            if status != "pending":
+                return answer.get("score") if status == "ok" else None
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.2)
+    except Exception as error:
+        print(f"[Interview Service] Adaptive wait failed: {type(error).__name__}: {error}")
+        return None
+
+
+def _adaptive_plan(session, previous_question_texts):
+    """(adaptive_context, band_to_store, band_shadow_to_store) for the next
+    question. Fail-open: mode "off" or any exception here returns
+    (None, None, None), which leaves generation exactly as it was before
+    adaptive difficulty existed — see question_gen/adaptive.py."""
+    current_mode = adaptive.mode()
+    if current_mode == adaptive.MODE_OFF:
+        return None, None, None
+
+    try:
+        answers = _answers_in_order(session["_id"])
+        if answers:
+            last = answers[-1]
+            if (last.get("evaluation") or {}).get("status") == "pending":
+                started = time.monotonic()
+                resolved_score = _poll_pending_score(last["_id"], adaptive.wait_seconds())
+                print(f"[Interview Service] Adaptive: waited {round((time.monotonic() - started) * 1000)}ms for pending evaluation")
+                if resolved_score is not None:
+                    last = {**last, "score": resolved_score, "evaluation": {**(last.get("evaluation") or {}), "status": "ok"}}
+                    answers = answers[:-1] + [last]
+
+        scores = [answer.get("score") for answer in answers if (answer.get("evaluation") or {}).get("status") == "ok"]
+        band = adaptive.performance_band(scores, low=adaptive.low_threshold(), high=adaptive.high_threshold(), window=adaptive.window_size())
+        if band is None:
+            band = adaptive.start_difficulty_band(session.get("startDifficulty"))
+
+        last_answer_text = answers[-1].get("answerText") if answers else None
+        last_question_text = previous_question_texts[-1] if previous_question_texts else None
+        context = adaptive.build_adaptive_context(band, last_question=last_question_text, last_answer_summary=last_answer_text)
+
+        if current_mode == adaptive.MODE_SHADOW:
+            print(f"[Interview Service] Adaptive (shadow) band={band} session={session['_id']}")
+            return None, None, band
+        return context, band, None
+    except Exception as error:
+        print(f"[Interview Service] Adaptive planning failed, using unmodified prompt: {type(error).__name__}: {error}")
+        return None, None, None
+
+
 def _ensure_questions(session, minimum=1):
     questions = QuestionRepository.find_for_session(session["_id"])
     if len(questions) >= minimum or len(questions) >= TOTAL_INTERVIEW_QUESTIONS:
@@ -78,6 +140,10 @@ def _ensure_questions(session, minimum=1):
     try:
         while len(questions) < minimum and len(questions) < TOTAL_INTERVIEW_QUESTIONS:
             previous = [question.get("questionText", "") for question in questions]
+            # Computed once per question, from answers already in the DB —
+            # no extra LLM call, and bounded by adaptive.wait_seconds() at
+            # worst (see question_gen/adaptive.py).
+            adaptive_context, adaptive_band, adaptive_band_shadow = _adaptive_plan(session, previous)
             # Judged against role / JD / resume before it is stored (see
             # question_gen/judge.py); always returns a question.
             generated = question_gen_service.generate_checked_question(
@@ -88,12 +154,20 @@ def _ensure_questions(session, minimum=1):
                 job_keywords,
                 session_id=session["_id"],
                 question_index=len(previous) + 1,
+                adaptive_context=adaptive_context,
             )
             if generated in previous:
                 print("[Interview Service] Duplicate question skipped, retrying...")
                 break
             QuestionRepository.create_many(session["_id"], [generated])
             questions = _persist_session_questions(session["_id"])
+            if adaptive_band is not None or adaptive_band_shadow is not None:
+                QuestionRepository.update_by_id(
+                    questions[-1]["_id"],
+                    {"adaptiveBand": adaptive_band, "adaptiveBandShadow": adaptive_band_shadow},
+                )
+                questions[-1]["adaptiveBand"] = adaptive_band
+                questions[-1]["adaptiveBandShadow"] = adaptive_band_shadow
     except Exception as error:
         print(f"[Interview Service] Question generation error: {type(error).__name__}: {error}")
     return questions
@@ -131,7 +205,19 @@ def _build_resume_context(file_bytes, filename, job_role, existing_resume):
     return {"resumeRef": None, "resumeSummary": "", "resumeTextCharacters": 0}
 
 
-def _create_session(user_id, job_role, job_description="", file_bytes=None, filename=None, existing_resume=None, status="setup"):
+def _normalized_start_difficulty(start_difficulty):
+    """"" / None -> default Medium; anything else must be one of
+    START_DIFFICULTIES (existing validation-error format, like
+    is_valid_job_role)."""
+    cleaned = (start_difficulty or "").strip().lower()
+    if not cleaned:
+        return adaptive.DEFAULT_START_DIFFICULTY
+    if cleaned not in START_DIFFICULTIES:
+        raise BadRequestError("Start difficulty must be easy, medium or hard.")
+    return cleaned
+
+
+def _create_session(user_id, job_role, job_description="", file_bytes=None, filename=None, existing_resume=None, status="setup", start_difficulty=None):
     resume_context = _build_resume_context(file_bytes, filename or "resume", job_role, existing_resume)
 
     if not question_gen_service.is_valid_job_role(job_role):
@@ -148,6 +234,7 @@ def _create_session(user_id, job_role, job_description="", file_bytes=None, file
             "resumeSummary": resume_context["resumeSummary"],
             "resumeTextCharacters": resume_context["resumeTextCharacters"],
             "contextUsed": _context_label(job_description, resume_context["resumeSummary"]),
+            "startDifficulty": _normalized_start_difficulty(start_difficulty),
         }
     )
     return session, resume_context
@@ -424,13 +511,13 @@ def _build_qa_pairs(session_id):
 
 # ---- public service functions (called by routers, and by `user`/`feedback`/`voice`) ----
 
-def create_setup(user, job_role, job_description, file_bytes=None, filename=None):
+def create_setup(user, job_role, job_description, file_bytes=None, filename=None, start_difficulty=None):
     job_role = (job_role or "").strip()
     job_description = (job_description or "").strip()
     if not job_role or not question_gen_service.is_valid_job_role(job_role):
         raise BadRequestError("Enter a valid job role.")
 
-    session, resume_context = _create_session(user["_id"], job_role, job_description, file_bytes, filename, user.get("resume"))
+    session, resume_context = _create_session(user["_id"], job_role, job_description, file_bytes, filename, user.get("resume"), start_difficulty=start_difficulty)
     questions = _ensure_questions(session, 1)
     first_question = _question_payload(questions[0]) if questions else None
     return {
@@ -739,6 +826,7 @@ def get_summary(user, session_id):
             "answerText": answers_by_question.get(str(question["_id"]), {}).get("answerText", ""),
             # Per-answer LLM evaluation for the end-of-session feedback card.
             "evaluation": answers_by_question.get(str(question["_id"]), {}).get("evaluation") or {},
+            "adaptiveBand": question.get("adaptiveBand"),
         }
         for question in questions
         if str(question["_id"]) in answers_by_question
@@ -799,6 +887,9 @@ def _answer_breakdown(question, answer):
         "scoring": {key: scoring_doc.get(key) for key in ("components", "coverage", "flags", "provisional")},
         "metrics": {key: metrics.get(key) for key in REPORT_METRIC_KEYS},
         "vision": _answer_vision_view(answer.get("vision")),
+        # Adaptive-difficulty band this question was generated for; null when
+        # the feature was off or the question predates it (see question_gen/adaptive.py).
+        "adaptiveBand": question.get("adaptiveBand"),
     }
 
 
@@ -852,6 +943,7 @@ def get_report(user, session_id):
                     "evaluation": {},
                     "scoring": {},
                     "metrics": {},
+                    "adaptiveBand": question.get("adaptiveBand"),
                 }
             )
 

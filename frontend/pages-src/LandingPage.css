@@ -66,11 +66,15 @@
 
 .site-nav__links a,
 .nav-link-button {
-  color: var(--color-ink);
+  /* Unscrolled nav floats directly over the dark hero image, so it needs
+     light text here; .site-nav--scrolled (white background) overrides this
+     back to dark ink below. */
+  color: rgba(255, 255, 255, 0.92);
   text-decoration: none;
   font-size: 14px;
   font-weight: 700;
-  opacity: 0.82;
+  opacity: 0.92;
+  transition: color 0.2s ease, opacity 0.2s ease;
 }
 
 .nav-link-button {
@@ -80,6 +84,18 @@
 
 .site-nav__links a:hover,
 .nav-link-button:hover {
+  opacity: 1;
+  color: #ffffff;
+}
+
+.site-nav--scrolled .site-nav__links a,
+.site-nav--scrolled .nav-link-button {
+  color: var(--color-ink);
+  opacity: 0.82;
+}
+
+.site-nav--scrolled .site-nav__links a:hover,
+.site-nav--scrolled .nav-link-button:hover {
   opacity: 1;
   color: var(--color-green-dark);
 }
@@ -151,13 +167,12 @@
 .hero__image {
   object-fit: cover;
   object-position: center;
-  filter: saturate(0.96);
 }
 
 .hero__overlay {
   background:
-    linear-gradient(90deg, rgba(8, 44, 33, 0.86) 0%, rgba(8, 44, 33, 0.62) 43%, rgba(8, 44, 33, 0.24) 100%),
-    linear-gradient(180deg, rgba(0, 0, 0, 0.22) 0%, rgba(0, 0, 0, 0.48) 100%);
+    linear-gradient(90deg, rgba(10, 10, 12, 0.75) 0%, rgba(10, 10, 12, 0.42) 43%, rgba(10, 10, 12, 0) 100%),
+    linear-gradient(180deg, rgba(0, 0, 0, 0.1) 0%, rgba(0, 0, 0, 0.3) 100%);
 }
 
 .hero__content {
@@ -401,28 +416,40 @@
 }
 
 .path-card__media {
+  position: relative;
   min-height: 160px;
   display: flex;
   align-items: flex-end;
   padding: 18px;
-  background:
-    linear-gradient(160deg, rgba(2, 169, 92, 0.72), rgba(16, 35, 31, 0.86)),
-    url('https://images.unsplash.com/photo-1556761175-b413da4baf72?auto=format&fit=crop&w=900&q=80') center/cover;
+  overflow: hidden;
 }
 
-.path-card:nth-child(2) .path-card__media {
-  background:
-    linear-gradient(160deg, rgba(14, 111, 79, 0.72), rgba(16, 35, 31, 0.86)),
-    url('https://images.unsplash.com/photo-1552664730-d307ca884978?auto=format&fit=crop&w=900&q=80') center/cover;
+.path-card__image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
-.path-card:nth-child(3) .path-card__media {
-  background:
-    linear-gradient(160deg, rgba(243, 111, 69, 0.7), rgba(16, 35, 31, 0.82)),
-    url('https://images.unsplash.com/photo-1517245386807-bb43f82c33c4?auto=format&fit=crop&w=900&q=80') center/cover;
+.path-card__media::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(160deg, rgba(2, 169, 92, 0.72), rgba(16, 35, 31, 0.86));
+}
+
+.path-card:nth-child(2) .path-card__media::before {
+  background: linear-gradient(160deg, rgba(14, 111, 79, 0.72), rgba(16, 35, 31, 0.86));
+}
+
+.path-card:nth-child(3) .path-card__media::before {
+  background: linear-gradient(160deg, rgba(243, 111, 69, 0.7), rgba(16, 35, 31, 0.82));
 }
 
 .path-card__media span {
+  position: relative;
+  z-index: 1;
   padding: 8px 12px;
   border-radius: 999px;
   background: #ffffff;

@@ -69,6 +69,7 @@ const prepPaths = [
     raised: '72%',
     goal: '90% readiness',
     desc: 'Practice STAR answers, confidence, and clarity.',
+    image: 'https://images.unsplash.com/photo-1556761175-b413da4baf72?auto=format&fit=crop&w=900&q=80',
   },
   {
     label: 'Technical',
@@ -76,6 +77,7 @@ const prepPaths = [
     raised: '64%',
     goal: '85% readiness',
     desc: 'Work through role-specific follow-ups and concise explanations.',
+    image: 'https://images.unsplash.com/photo-1552664730-d307ca884978?auto=format&fit=crop&w=900&q=80',
   },
   {
     label: 'Final round',
@@ -83,6 +85,7 @@ const prepPaths = [
     raised: '81%',
     goal: '95% readiness',
     desc: 'Run timed mock sessions and track composure.',
+    image: 'https://images.unsplash.com/photo-1517245386807-bb43f82c33c4?auto=format&fit=crop&w=900&q=80',
   },
 ];
 
@@ -141,8 +144,10 @@ const LandingPage = () => {
       <header className="hero">
         <img
           className="hero__image"
-          src="https://images.unsplash.com/photo-1551836022-d5d88e9218df?auto=format&fit=crop&w=1800&q=80"
-          alt="A professional coaching conversation in a bright office"
+          src="/images/hero-session.svg"
+          alt="PrepPilot's live interview session screen, showing eye-contact feedback, speaking pace, a live mic waveform, and call controls"
+          loading="eager"
+          fetchPriority="high"
         />
         <div className="hero__overlay" />
         <div className="hero__content">
@@ -223,6 +228,7 @@ const LandingPage = () => {
             {prepPaths.map((path) => (
               <article className="path-card" key={path.title}>
                 <div className="path-card__media">
+                  <img className="path-card__image" src={path.image} alt="" loading="lazy" decoding="async" />
                   <span>{path.label}</span>
                 </div>
                 <div className="path-card__body">

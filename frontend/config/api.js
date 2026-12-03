@@ -29,7 +29,9 @@ api.interceptors.response.use(
     const requestToken = error.config?.headers?.Authorization?.replace('Bearer ', '');
     const currentToken = localStorage.getItem('token') || localStorage.getItem('prepPilot_token');
     const isAuthFormRequest = requestUrl.includes('/auth/login') || requestUrl.includes('/auth/register');
-    const isPublicAuthPage = window.location.pathname === '/login' || window.location.pathname === '/register';
+    const isAdminArea = window.location.pathname.startsWith('/admin');
+    const isPublicAuthPage =
+      window.location.pathname === '/login' || window.location.pathname === '/register' || window.location.pathname === '/admin/login';
 
     if (error.response?.status === 401 && !isAuthFormRequest) {
       if (!requestToken || requestToken === currentToken) {
@@ -38,7 +40,10 @@ api.interceptors.response.use(
         localStorage.removeItem('token');
         localStorage.removeItem('user');
       }
-      if (!isPublicAuthPage) window.location.href = '/login';
+      // A 403 (valid, active, non-admin token) must NOT redirect or clear
+      // the token here — that's the admin guard's "Not authorized" case,
+      // not an expired/invalid session.
+      if (!isPublicAuthPage) window.location.href = isAdminArea ? '/admin/login' : '/login';
     }
     return Promise.reject(error);
   }

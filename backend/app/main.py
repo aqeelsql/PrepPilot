@@ -21,6 +21,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("prepPilot")
 
+from .modules.admin.router import router as admin_router  # noqa: E402
 from .modules.feedback.router import dashboard_router, history_router, insights_router
 from .modules.feedback.router import interview_router as feedback_interview_router  # noqa: E402
 from .modules.interview.router import router as interview_router  # noqa: E402
@@ -69,6 +70,7 @@ app.include_router(dashboard_router, prefix="/api/dashboard")
 app.include_router(history_router, prefix="/api/interviews")
 app.include_router(insights_router, prefix="/api/insights")
 app.include_router(voice_router)
+app.include_router(admin_router, prefix="/api/admin")
 
 
 # ---- error handlers (mirrors Flask's @app.errorhandler blocks exactly) ---

@@ -988,6 +988,48 @@ def get_report(user, session_id):
     }
 
 
+# ---- read-only admin access (no owner check; see modules/admin) ----------
+
+def get_session_for_admin(session_id):
+    """Same shape as get_report()'s questionBreakdown, without the owning-
+    user check — the admin module isn't the session's owner. Read-only:
+    unlike get_report, this doesn't even call _scored_session/expire stale
+    evaluations, since an admin screen refreshing in the background should
+    never trigger side effects on someone else's session."""
+    sid = object_id(session_id)
+    session = InterviewSessionRepository.find_by_id(sid) if sid else None
+    if not session:
+        return None
+    questions = QuestionRepository.find_for_session(session["_id"])
+    answers = AnswerRepository.find_for_session(session["_id"])
+    answers_by_question = {str(answer["questionId"]): answer for answer in answers}
+
+    breakdown = []
+    for question in questions:
+        answer = answers_by_question.get(str(question["_id"]))
+        if answer is not None:
+            breakdown.append(_answer_breakdown(question, answer))
+        elif question.get("askedAt"):
+            breakdown.append(
+                {
+                    "question": question.get("order"),
+                    "questionText": question.get("questionText"),
+                    "answerText": "",
+                    "answerScore": None,
+                    "confidenceLevel": None,
+                    "communicationScore": None,
+                    "overallScore": None,
+                    "wpm": None,
+                    "feedbackNote": None,
+                    "answered": False,
+                    "evaluation": {},
+                    "scoring": {},
+                    "metrics": {},
+                }
+            )
+    return {"session": session, "questionBreakdown": breakdown}
+
+
 # ---- legacy "voice interview" flow (session id in body, not path) --------
 
 def start_voice_interview(user, job_role, job_description, file_bytes=None, filename=None):

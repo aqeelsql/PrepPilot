@@ -25,6 +25,10 @@ class UserRepository:
             **data,
             "email": data["email"].lower().strip(),
             "isActive": True,
+            # Missing on every pre-admin-module document too — read sites
+            # must treat a missing role as "user" rather than requiring a
+            # migration (see admin/repository.py's role_query).
+            "role": data.get("role", "user"),
             "aiCredits": data.get("aiCredits", 50),
             "profilePicture": data.get("profilePicture"),
             "avatarUrl": data.get("avatarUrl"),

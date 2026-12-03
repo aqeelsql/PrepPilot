@@ -3,7 +3,7 @@
 > Built by **Aqeel Tariq** & **Zarrar Gulnawab** — COMSATS University Islamabad
 > Supervisor: Dr. Nusrat Shaheen
 
-PrepPilot is a full-stack interview preparation system that blends structured practice, AI-driven question generation, and speech tooling. The backend is a Flask MVC API backed by MongoDB, while the frontend is a React 18 SPA. The system supports classic Q&A sessions, guided modes, resume-aware prompts, and live speech transcription.
+PrepPilot is a full-stack interview preparation system that blends structured practice, AI-driven question generation, and speech tooling. The backend is a **FastAPI** modular-monolith API backed by MongoDB (this doc previously said Flask — the backend has since been migrated to FastAPI; the module layout described below still applies conceptually), while the frontend is a Next.js 14 / React 18 app. The system supports classic Q&A sessions, guided modes, resume-aware prompts, live speech transcription, and an admin console (see [Admin](#admin)).
 
 ---
 
@@ -247,6 +247,23 @@ ADAPTIVE_WAIT_SECONDS=2.0     # max wait for the latest answer's evaluation
 - CORS uses `CLIENT_URL` plus localhost defaults.
 - Voice endpoints and live transcription require valid API keys.
 - Frontend proxy is configured to `http://127.0.0.1:5001`.
+
+---
+
+## 🛠 Admin
+
+An admin-only API (`/api/admin/*`) and a separate console at `/admin`, for
+platform statistics, user/session/question management, AI usage monitoring,
+and a read-only view of the scoring configuration. There is no public way to
+become an admin — create the first one with:
+
+```powershell
+cd backend
+python -m scripts.create_admin
+```
+
+Full details (endpoints, security model, screens, manual test checklist) are
+in [`docs/admin.md`](docs/admin.md).
 
 ---
 

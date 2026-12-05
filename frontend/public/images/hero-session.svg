@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" width="1600" height="1000" role="img" aria-labelledby="hero-session-title">
+  <title id="hero-session-title">PrepPilot's live interview session screen, showing eye-contact feedback, speaking pace, a live mic waveform, and call controls</title>
+
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#565c66" />
+      <stop offset="100%" stop-color="#3c4149" />
+    </linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6ea8ff" />
+      <stop offset="100%" stop-color="#3f7ae0" />
+    </linearGradient>
+  </defs>
+
+  <rect width="1600" height="1000" fill="url(#bg)" />
+
+  <!-- session card, shifted to the right side of the frame -->
+  <rect x="820" y="210" width="680" height="580" rx="28" fill="#1b1b1e" stroke="rgba(255,255,255,0.08)" stroke-width="1.5" />
+
+  <!-- video feed area -->
+  <rect x="844" y="234" width="632" height="356" rx="20" fill="#121214" />
+
+  <!-- eye-contact pill -->
+  <rect x="864" y="254" width="196" height="42" rx="21" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.16)" />
+  <g transform="translate(884,275)">
+    <path d="M -10 0 Q 0 -8 10 0 Q 0 8 -10 0 Z" fill="none" stroke="#d6d8db" stroke-width="1.6" />
+    <circle r="3" fill="#d6d8db" />
+  </g>
+  <text x="906" y="281" font-family="Inter, sans-serif" font-size="15" font-weight="500" fill="#d6d8db">Eye contact good</text>
+
+  <!-- centered person icon -->
+  <g stroke="#75797f" stroke-width="7" fill="none" stroke-linecap="round">
+    <circle cx="1160" cy="390" r="34" />
+    <path d="M 1106 480 Q 1106 424 1160 424 Q 1214 424 1214 480" />
+  </g>
+
+  <!-- pace pill -->
+  <rect x="1364" y="528" width="96" height="42" rx="21" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.16)" />
+  <text x="1412" y="554" text-anchor="middle" font-family="Inter, sans-serif" font-size="15" font-weight="500" fill="#d6d8db">128 wpm</text>
+
+  <!-- mic + live waveform -->
+  <g transform="translate(864,616)">
+    <rect x="-4" y="-16" width="22" height="34" rx="11" fill="none" stroke="#c7c9cc" stroke-width="2.4" />
+    <path d="M -10 6 Q -10 24 7 24 Q 24 24 24 6" fill="none" stroke="#c7c9cc" stroke-width="2.4" stroke-linecap="round" />
+    <line x1="7" y1="24" x2="7" y2="34" stroke="#c7c9cc" stroke-width="2.4" stroke-linecap="round" />
+  </g>
+  <g transform="translate(912,616)">
+    <rect x="0" y="-6" width="6" height="12" rx="3" fill="url(#bar)" />
+    <rect x="12" y="-16" width="6" height="32" rx="3" fill="url(#bar)" />
+    <rect x="24" y="-10" width="6" height="20" rx="3" fill="url(#bar)" />
+    <rect x="36" y="-22" width="6" height="44" rx="3" fill="url(#bar)" />
+    <rect x="48" y="-12" width="6" height="24" rx="3" fill="url(#bar)" />
+    <rect x="60" y="-18" width="6" height="36" rx="3" fill="url(#bar)" />
+    <rect x="72" y="-8" width="6" height="16" rx="3" fill="url(#bar)" />
+    <rect x="84" y="-14" width="6" height="28" rx="3" fill="url(#bar)" />
+    <rect x="96" y="-5" width="6" height="10" rx="3" fill="url(#bar)" />
+  </g>
+  <text x="1456" y="622" text-anchor="end" font-family="Inter, sans-serif" font-size="15" font-weight="500" fill="#9a9da2">Listening</text>
+
+  <!-- call controls -->
+  <g transform="translate(1110,696)">
+    <circle r="28" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="1.6" />
+    <path d="M -9 -5 L -2 -5 L 6 -12 L 6 12 L -2 5 L -9 5 Z" fill="#d6d8db" />
+    <path d="M 11 -6 Q 15 0 11 6" fill="none" stroke="#d6d8db" stroke-width="2.2" stroke-linecap="round" />
+    <path d="M 15 -10 Q 21 0 15 10" fill="none" stroke="#d6d8db" stroke-width="2.2" stroke-linecap="round" />
+  </g>
+  <g transform="translate(1194,696)">
+    <circle r="30" fill="#e5484d" />
+    <g transform="rotate(135)">
+      <path d="M -13 2 Q -13 -9 -2 -9 L 2 -9 Q 13 -9 13 2 L 13 7 Q 13 11 9 11 L 6 11 Q 3 11 3 8 L 3 6 Q 3 4 1 4 L -1 4 Q -3 4 -3 6 L -3 8 Q -3 11 -6 11 L -9 11 Q -13 11 -13 7 Z"
+        fill="#ffffff" />
+    </g>
+  </g>
+</svg>

@@ -10,7 +10,7 @@ from unittest import mock
 import httpx
 from groq import APIConnectionError, APITimeoutError, RateLimitError
 
-from app.modules.question_gen import judge
+from app.modules.question_gen import adaptive, judge
 from app.modules.question_gen import service as generator
 
 ROLE = "Backend Developer"
@@ -18,19 +18,20 @@ JD = "Requirements: Python, PostgreSQL, Kafka event streaming, REST API design, 
 RESUME = "Built a payment reconciliation service in Django and PostgreSQL. Final-year project: traffic sign recognition with CNNs. Hobbies: chess."
 
 
-def verdict(role=True, jd=None, resume=None, generic=False, single=True, evidence="", reason="ok"):
+def verdict(role=True, jd=None, resume=None, generic=False, single=True, evidence="", reason="ok", difficulty_match=True, difficulty_reason="ok"):
     return {"matches_role": role, "matches_jd": jd, "matches_resume": resume, "generic": generic,
-            "single_question": single, "evidence": evidence, "reason": reason}
+            "single_question": single, "evidence": evidence, "reason": reason,
+            "difficulty_match": difficulty_match, "difficulty_reason": difficulty_reason}
 
 
 def response(content):
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))], usage=None)
 
 
-def judge_once(payload, jd=JD, resume=RESUME, question="Q?"):
+def judge_once(payload, jd=JD, resume=RESUME, question="Q?", requested_band=None):
     content = payload if isinstance(payload, str) else json.dumps(payload)
     with mock.patch.object(judge._client.chat.completions, "create", return_value=response(content)) as create:
-        result = judge.judge_question(ROLE, jd, resume, question)
+        result = judge.judge_question(ROLE, jd, resume, question, requested_band=requested_band)
     return result, create
 
 
@@ -121,7 +122,7 @@ class LoopTests(Base):
         verdict_iter = iter(verdicts)
         judged = []
 
-        def fake_judge(role, jd, resume, question):
+        def fake_judge(role, jd, resume, question, requested_band=None):
             judged.append(question)
             passed = next(verdict_iter)
             return {"passed": passed, "error": None, "judge_ms": 5, "reason": None if passed else "off topic"}
@@ -191,6 +192,161 @@ class FallbackTests(unittest.TestCase):
         for _ in range(8):
             asked.append(generator.fallback_question(ROLE, asked))
         self.assertEqual(len(set(asked)), 8)
+
+
+# ---- difficulty check: output parsing ---------------------------------------
+
+
+class DifficultyCheckParsingTests(Base):
+    def test_low_and_high_are_checked_mid_is_not(self):
+        result, create = judge_once(verdict(difficulty_match=True), requested_band=adaptive.LOW)
+        self.assertTrue(result["band_checked"])
+        self.assertIn("LOW", create.call_args.kwargs["messages"][1]["content"])
+
+        result, create = judge_once(verdict(difficulty_match=False), requested_band=adaptive.HIGH)
+        self.assertTrue(result["band_checked"])
+        self.assertIn("HIGH", create.call_args.kwargs["messages"][1]["content"])
+
+        result, create = judge_once(verdict(), requested_band=adaptive.MID)
+        self.assertFalse(result["band_checked"])
+        self.assertIn("NOT_CHECKED", create.call_args.kwargs["messages"][1]["content"])
+
+        result, _ = judge_once(verdict(), requested_band=None)
+        self.assertFalse(result["band_checked"])
+
+    def test_valid_difficulty_match_parsed(self):
+        result, _ = judge_once(verdict(difficulty_match=True, difficulty_reason="fits"), requested_band=adaptive.HIGH)
+        self.assertTrue(result["difficulty_match"])
+        self.assertEqual(result["difficulty_reason"], "fits")
+
+    def test_missing_difficulty_match_is_none_not_a_parse_error(self):
+        payload = verdict(difficulty_match=True)
+        del payload["difficulty_match"]
+        del payload["difficulty_reason"]
+        result, _ = judge_once(payload, requested_band=adaptive.HIGH)
+        self.assertTrue(result["passed"])  # relevance verdict still valid
+        self.assertIsNone(result["difficulty_match"])
+        self.assertIsNone(result["difficulty_reason"])
+
+    def test_invalid_type_difficulty_match_is_none(self):
+        payload = verdict()
+        payload["difficulty_match"] = "yes"  # not a bool
+        result, _ = judge_once(payload, requested_band=adaptive.HIGH)
+        self.assertTrue(result["passed"])
+        self.assertIsNone(result["difficulty_match"])
+
+    def test_whole_judge_call_failure_still_fails_open(self):
+        with mock.patch.object(judge._client.chat.completions, "create", side_effect=APITimeoutError(request=httpx.Request("POST", "https://x"))):
+            result = judge.judge_question(ROLE, JD, RESUME, "Q?", requested_band=adaptive.HIGH)
+        self.assertIsNone(result["passed"])
+        self.assertEqual(result["error"], "timeout")
+        self.assertIsNone(result.get("difficulty_match"))
+
+
+# ---- difficulty check: retry / mismatch_accepted / fallback interaction ----
+
+
+class DifficultyRetryTests(Base):
+    def run_loop_with_difficulty(self, generated, judge_results, previous=(), requested_band=adaptive.HIGH):
+        """judge_results: list of (passed, difficulty_match, reason) per attempt."""
+        results_iter = iter(judge_results)
+
+        def fake_judge(role, jd, resume, question, requested_band=None):
+            passed, difficulty_match, reason = next(results_iter)
+            return {
+                "passed": passed, "error": None, "judge_ms": 5, "reason": reason if not passed else None,
+                "difficulty_match": difficulty_match, "difficulty_reason": reason,
+            }
+
+        trace_out = {}
+        with mock.patch.object(generator, "generate_question_result", side_effect=[(q, False) for q in generated]) as gen, \
+             mock.patch.object(judge, "judge_question", side_effect=fake_judge):
+            question = judge.generate_checked_question(
+                ROLE, JD, list(previous), RESUME, "", session_id="s1", question_index=len(previous) + 1,
+                requested_band=requested_band, trace_out=trace_out,
+            )
+        return question, gen, trace_out["difficulty_check"]
+
+    def test_mismatch_then_second_attempt_passes_is_passed_after_retry(self):
+        question, gen, check = self.run_loop_with_difficulty(
+            ["Too easy?", "Scenario one?"],
+            [(True, False, "too simple"), (True, True, "fits")],
+        )
+        self.assertEqual(question, "Scenario one?")
+        self.assertEqual(gen.call_count, 2)
+        self.assertEqual(check["status"], "passed_after_retry")
+        self.assertEqual(check["retries"], 1)
+        self.assertEqual(len(check["attempts"]), 2)
+        self.assertFalse(check["attempts"][0]["difficulty_match"])
+        self.assertTrue(check["attempts"][1]["difficulty_match"])
+        # Retries reuse the existing avoid-list mechanism (same attempt budget).
+        self.assertIn("difficulty mismatch", gen.call_args_list[1].kwargs["avoid"][0][1])
+
+    def test_retries_exhausted_accepts_relevant_question_not_fixed_fallback(self):
+        with mock.patch.object(adaptive, "max_difficulty_retries", return_value=1):
+            question, gen, check = self.run_loop_with_difficulty(
+                ["Attempt one?", "Attempt two?"],
+                [(True, False, "too simple"), (True, False, "still too simple")],
+            )
+        self.assertEqual(question, "Attempt two?")  # the last relevant (but mismatched) question, never the fixed fallback
+        self.assertNotIn(question, [generator.fallback_question(ROLE, [""] * k) for k in range(8)])
+        self.assertEqual(gen.call_count, 2)
+        self.assertEqual(check["status"], "mismatch_accepted")
+
+    def test_relevance_failure_is_unaffected_by_difficulty_check(self):
+        # A pure relevance rejection still regenerates and is judged again,
+        # exactly as before difficulty checking existed.
+        question, gen, check = self.run_loop_with_difficulty(
+            ["Off topic?", "On topic, right band?"],
+            [(False, None, "off topic"), (True, True, "fits")],
+        )
+        self.assertEqual(question, "On topic, right band?")
+        self.assertEqual(check["status"], "passed")
+        self.assertEqual(check["retries"], 0)
+
+    def test_mid_band_is_not_checked_and_never_retries(self):
+        question, gen, check = self.run_loop_with_difficulty(
+            ["Any question?"], [(True, True, "n/a")], requested_band=adaptive.MID,
+        )
+        self.assertEqual(question, "Any question?")
+        self.assertEqual(gen.call_count, 1)
+        self.assertEqual(check["status"], "not_checked")
+
+    def test_difficulty_retries_count_inside_the_existing_attempt_limit(self):
+        with mock.patch.object(adaptive, "max_difficulty_retries", return_value=judge.MAX_ATTEMPTS + 5):
+            question, gen, check = self.run_loop_with_difficulty(
+                [f"Attempt {i}?" for i in range(judge.MAX_ATTEMPTS)],
+                [(True, False, "too simple")] * judge.MAX_ATTEMPTS,
+            )
+        self.assertEqual(gen.call_count, judge.MAX_ATTEMPTS)  # never exceeds the generator's own attempt budget
+        self.assertEqual(check["status"], "mismatch_accepted")
+
+    def test_time_budget_exhausted_with_a_pending_mismatch_is_accepted_not_fallback(self):
+        results_iter = iter([(True, False, "too simple")])
+
+        def fake_judge(role, jd, resume, question, requested_band=None):
+            passed, difficulty_match, reason = next(results_iter)
+            return {"passed": passed, "error": None, "judge_ms": 5, "reason": None, "difficulty_match": difficulty_match, "difficulty_reason": reason}
+
+        with mock.patch.object(generator, "generate_question_result", side_effect=[("First?", False), ("Second?", False)]), \
+             mock.patch.object(judge, "judge_question", side_effect=fake_judge), \
+             mock.patch.object(judge, "QUESTION_LOOP_BUDGET_S", 10):
+            # Make the deadline pass right after the first (mismatched) attempt.
+            real_monotonic = judge.time.monotonic
+            calls = {"n": 0}
+
+            def fake_monotonic():
+                calls["n"] += 1
+                return real_monotonic() if calls["n"] <= 3 else real_monotonic() + 1000
+
+            with mock.patch.object(judge.time, "monotonic", side_effect=fake_monotonic):
+                trace_out = {}
+                question = judge.generate_checked_question(
+                    ROLE, JD, [], RESUME, "", session_id="s1", question_index=1,
+                    requested_band=adaptive.HIGH, trace_out=trace_out,
+                )
+        self.assertEqual(question, "First?")
+        self.assertEqual(trace_out["difficulty_check"]["status"], "mismatch_accepted")
 
 
 if __name__ == "__main__":

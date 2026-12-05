@@ -4,14 +4,16 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
+import GoogleSignInButton from '../components/GoogleSignInButton';
 
 const LoginPage = () => {
   const [formData, setFormData] = useState({ email: '', password: '' });
   const [showPassword, setShowPassword] = useState(false);
   const [localError, setLocalError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [resendState, setResendState] = useState('idle'); // idle | sending | sent
 
-  const { login, isAuthenticated, clearError } = useAuth();
+  const { login, googleLogin, resendVerification, isAuthenticated, clearError } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
 
@@ -26,6 +28,15 @@ const LoginPage = () => {
   const handleChange = (e) => {
     setFormData((prev) => ({ ...prev, [e.target.name]: e.target.value }));
     if (localError) setLocalError('');
+    setResendState('idle');
+  };
+
+  const needsVerification = /verify your email/i.test(localError);
+
+  const handleResend = async () => {
+    setResendState('sending');
+    await resendVerification(formData.email.trim());
+    setResendState('sent');
   };
 
   const handleSubmit = async (e) => {
@@ -39,6 +50,18 @@ const LoginPage = () => {
     const result = await login(formData.email.trim(), formData.password);
     setIsSubmitting(false);
 
+    if (result.success) {
+      router.replace(from);
+    } else {
+      setLocalError(result.message);
+    }
+  };
+
+  const handleGoogleCredential = async (idToken) => {
+    setLocalError('');
+    setIsSubmitting(true);
+    const result = await googleLogin(idToken);
+    setIsSubmitting(false);
     if (result.success) {
       router.replace(from);
     } else {
@@ -68,6 +91,11 @@ const LoginPage = () => {
           {localError && (
             <div className="auth-alert auth-alert--error" role="alert">
               {localError}
+              {needsVerification && (
+                <button type="button" className="auth-alert__action" onClick={handleResend} disabled={resendState !== 'idle'}>
+                  {resendState === 'sent' ? 'Verification email sent' : resendState === 'sending' ? 'Sending...' : 'Resend verification email'}
+                </button>
+              )}
             </div>
           )}
 
@@ -134,6 +162,9 @@ const LoginPage = () => {
               )}
             </button>
           </form>
+
+          <div className="auth-divider"><span>or</span></div>
+          <GoogleSignInButton onCredential={handleGoogleCredential} disabled={isSubmitting} />
 
           <p className="auth-switch">
             New to PrepPilot? <Link href="/register">Create a free account</Link>

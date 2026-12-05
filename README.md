@@ -3,7 +3,7 @@
 > Built by **Aqeel Tariq** & **Zarrar Gulnawab** — COMSATS University Islamabad
 > Supervisor: Dr. Nusrat Shaheen
 
-PrepPilot is a full-stack interview preparation system that blends structured practice, AI-driven question generation, and speech tooling. The backend is a Flask MVC API backed by MongoDB, while the frontend is a React 18 SPA. The system supports classic Q&A sessions, guided modes, resume-aware prompts, and live speech transcription.
+PrepPilot is a full-stack interview preparation system that blends structured practice, AI-driven question generation, and speech tooling. The backend is a **FastAPI** modular-monolith API backed by MongoDB (this doc previously said Flask — the backend has since been migrated to FastAPI; the module layout described below still applies conceptually), while the frontend is a Next.js 14 / React 18 app. The system supports classic Q&A sessions, guided modes, resume-aware prompts, live speech transcription, and an admin console (see [Admin](#admin)).
 
 ---
 
@@ -73,10 +73,12 @@ CLIENT_URL=http://localhost:3000
 GROQ_API_KEY=
 GROQ_MODEL=llama-3.3-70b-versatile
 
-# Live transcription (optional)
+# Speech (optional) — all Deepgram
 DEEPGRAM_API_KEY=
-DEEPGRAM_LIVE_MODEL=nova-2
+DEEPGRAM_STT_MODEL=nova-2        # batch transcription (full recording)
+DEEPGRAM_LIVE_MODEL=nova-2       # streaming transcription (live partials)
 DEEPGRAM_LANGUAGE=en-US
+DEEPGRAM_TTS_MODEL=aura-orion-en # question text-to-speech
 ```
 
 ---
@@ -194,6 +196,33 @@ Event types:
 - `utterance_end` — Utterance boundary
 - `error` — Stream error or auth failure
 
+Client → server control messages: `{"type": "finalize"}` (ask Deepgram to finalize whatever audio it's buffered right now, without closing the connection — the client sends this and waits for `{"type": "finalized"}` before reading the accumulated transcript, so the trailing second or so of an answer isn't read before it's arrived) and `{"type": "CloseStream"}` / `{"type": "stop"}` (end the session).
+
+### Transcript accuracy tuning (optional)
+
+```env
+# backend/.env — current values are the defaults, nothing changes unless set
+DEEPGRAM_ENDPOINTING_MS=100   # lower = finalizes an utterance sooner (less trailing silence needed)
+DEBUG_SAVE_ANSWER_AUDIO=0     # 1 to save each answer's raw audio locally for replay (never commit this on)
+```
+
+```env
+# frontend/.env.local — current values (all on) are the defaults
+NEXT_PUBLIC_STT_ECHO_CANCELLATION=true
+NEXT_PUBLIC_STT_NOISE_SUPPRESSION=true
+NEXT_PUBLIC_STT_AUTO_GAIN_CONTROL=true
+```
+
+With `DEBUG_SAVE_ANSWER_AUDIO=1`, every answer's raw recording (plus the buffered PCM and a sidecar JSON with the transcripts/model used) is saved to `backend/.debug-audio/<sessionId>/<answerId>.*` (gitignored). Replay one, or a whole session, through Deepgram's prerecorded API — optionally with a different model/language than what was used live — with:
+
+```powershell
+cd backend
+python -m scripts.replay_answer_audio .debug-audio/<sessionId>/<answerId>.webm
+python -m scripts.replay_answer_audio .debug-audio/<sessionId> --model nova-3 --language en
+```
+
+`DEEPGRAM_ENDPOINTING_MS` and the `NEXT_PUBLIC_STT_*` capture constraints aren't replayable after the fact (they shape the audio itself, live) — A/B those by changing the setting and recording a fresh answer, then compare the saved transcripts/audio the same way.
+
 ---
 
 ## 🧠 AI Question Generation
@@ -204,6 +233,20 @@ Quick check:
 
 ```
 GET /api/interview/test-llm
+```
+
+---
+
+## 🎚 Adaptive Difficulty
+
+Always on. Picks each question's difficulty band from the candidate's recent Content scores by adding one instruction line to the question-generation prompt (no new model, no extra LLM call), and the existing question judge verifies a low/high-band question actually matches that band, regenerating it (within the existing attempt/time budget) when it clearly doesn't. See [docs/adaptive_difficulty.md](docs/adaptive_difficulty.md) for the full picture (band table, the difficulty check, retry/fallback rules, the stored trace, limitations).
+
+```env
+ADAPTIVE_LOW=50                       # average Content below this is "struggling"
+ADAPTIVE_HIGH=75                      # average Content at/above this is "strong"
+ADAPTIVE_WINDOW=2                     # number of recent answers averaged
+ADAPTIVE_WAIT_SECONDS=2.0             # max wait for the latest answer's evaluation
+ADAPTIVE_MAX_DIFFICULTY_RETRIES=2     # regenerations allowed for a difficulty mismatch
 ```
 
 ---
@@ -233,6 +276,23 @@ GET /api/interview/test-llm
 - CORS uses `CLIENT_URL` plus localhost defaults.
 - Voice endpoints and live transcription require valid API keys.
 - Frontend proxy is configured to `http://127.0.0.1:5001`.
+
+---
+
+## 🛠 Admin
+
+An admin-only API (`/api/admin/*`) and a separate console at `/admin`, for
+platform statistics, user/session/question management, AI usage monitoring,
+and a read-only view of the scoring configuration. There is no public way to
+become an admin — create the first one with:
+
+```powershell
+cd backend
+python -m scripts.create_admin
+```
+
+Full details (endpoints, security model, screens, manual test checklist) are
+in [`docs/admin.md`](docs/admin.md).
 
 ---
 

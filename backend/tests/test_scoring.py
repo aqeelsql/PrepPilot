@@ -92,12 +92,18 @@ class MissingDataTests(unittest.TestCase):
         self.assertIn("evaluation_failed", scores["flags"])
         self.assertIsNotNone(scores["overall"])  # comm + conf = 0.55 coverage
         self.assertEqual(scores["coverage"]["overall"], 0.55)
+        self.assertFalse(scores["contentEvaluated"])
+        self.assertFalse(scores["overall_gated"])  # Content is None, never gated
+        self.assertIsNone(scores["gate_reason"])
 
     def test_pending_is_provisional(self):
         scores = score_answer(speech(evaluation={"status": "pending"}))
         self.assertTrue(scores["provisional"])
         self.assertIsNone(scores["content"])
         self.assertIsNone(scores["components"]["s_clarity"]["score"])
+        self.assertFalse(scores["contentEvaluated"])
+        self.assertFalse(scores["overall_gated"])
+        self.assertIsNotNone(scores["overall"])  # renormalised comm+conf, same as "failed"
 
 
 class ContentTests(unittest.TestCase):
@@ -108,14 +114,83 @@ class ContentTests(unittest.TestCase):
     def test_off_topic_gate(self):
         scores = score_answer(speech(evaluation=ok_eval(4, 5, 5, off_topic=True)))
         self.assertLessEqual(scores["content"], K.OFF_TOPIC_CONTENT_CAP)
+        self.assertEqual(scores["overall"], K.GATED_OVERALL_VALUE)
+        self.assertTrue(scores["overall_gated"])
+        self.assertEqual(scores["gate_reason"], "off_topic")
         scores = score_answer(speech(evaluation=ok_eval(1, 5, 5)))
         self.assertLessEqual(scores["content"], K.OFF_TOPIC_CONTENT_CAP)
+        self.assertEqual(scores["overall"], K.GATED_OVERALL_VALUE)
+        self.assertEqual(scores["gate_reason"], "off_topic")
+
+    def test_off_topic_with_small_nonzero_content_still_gates_overall_to_zero(self):
+        # relevance=2/correctness=3/completeness=3 gives a real, nonzero
+        # Content (capped at OFF_TOPIC_CONTENT_CAP, not 0) — Overall must
+        # still be fully gated, not just reduced.
+        scores = score_answer(speech(evaluation=ok_eval(2, 3, 3, 4, off_topic=True)))
+        self.assertGreater(scores["content"], 0)
+        self.assertEqual(scores["overall"], K.GATED_OVERALL_VALUE)
+        self.assertEqual(scores["gate_reason"], "off_topic")
+
+    def test_content_zero_with_high_delivery_gates_overall(self):
+        # Content 0 (all three ratings at the floor) with fluent, calm
+        # delivery must not let Communication/Confidence carry Overall.
+        scores = score_answer(speech(evaluation=ok_eval(1, 1, 1, 5)))
+        self.assertEqual(scores["content"], 0)
+        self.assertGreaterEqual(scores["communication"], 80)
+        self.assertGreaterEqual(scores["confidence"], 80)
+        self.assertEqual(scores["overall"], K.GATED_OVERALL_VALUE)
+        self.assertTrue(scores["overall_gated"])
+
+    def test_off_topic_gate_caps_overall_even_with_high_communication_and_confidence(self):
+        # Fluent, calm delivery (the `speech()` fixture) must not let Overall
+        # leak through a high Communication/Confidence blend when the
+        # content itself is off-topic — only Overall is gated, not them.
+        scores = score_answer(speech(evaluation=ok_eval(5, 5, 5, off_topic=True)))
+        self.assertGreaterEqual(scores["communication"], 85)
+        self.assertGreaterEqual(scores["confidence"], 85)
+        self.assertEqual(scores["overall"], K.GATED_OVERALL_VALUE)
 
     def test_non_answer_is_zero(self):
         scores = score_answer(speech(evaluation=ok_eval(1, 1, 1, 1, non_answer=True)))
         self.assertEqual(scores["content"], 0)
         self.assertEqual(scores["communication"], 0)
+        self.assertEqual(scores["overall"], 0)
+        self.assertEqual(scores["gate_reason"], "non_answer")
         self.assertIn("non_answer", scores["flags"])
+
+    def test_non_answer_gates_overall_even_with_high_confidence(self):
+        # speech()'s delivery inputs alone (fillers/pauses/latency/hedges)
+        # would otherwise score Confidence highly; non_answer must still
+        # force Overall to the gated value.
+        scores = score_answer(speech(non_answer=True, evaluation={"status": "skipped", "non_answer": True}))
+        self.assertGreaterEqual(scores["confidence"], 80)
+        self.assertEqual(scores["overall"], K.GATED_OVERALL_VALUE)
+        self.assertTrue(scores["overall_gated"])
+        self.assertEqual(scores["gate_reason"], "non_answer")
+
+    def test_content_none_is_never_gated(self):
+        for status in ("skipped", "failed", "pending"):
+            with self.subTest(status=status):
+                scores = score_answer(speech(evaluation={"status": status}))
+                self.assertIsNone(scores["content"])
+                self.assertFalse(scores["overall_gated"])
+                self.assertIsNone(scores["gate_reason"])
+                self.assertFalse(scores["contentEvaluated"])
+                self.assertIsNotNone(scores["overall"])  # renormalised comm+conf
+
+    def test_normal_answer_is_not_gated(self):
+        scores = score_answer(speech())
+        self.assertFalse(scores["overall_gated"])
+        self.assertIsNone(scores["gate_reason"])
+        self.assertGreater(scores["overall"], K.GATED_OVERALL_VALUE)
+
+    def test_inputs_used_labels_camera_microphone_and_content(self):
+        no_camera_no_mic = score_answer(AnswerInputs(word_count=50, non_answer=False, evaluation=ok_eval()))
+        self.assertEqual(no_camera_no_mic["inputs_used"], {"camera": False, "microphone": False, "content_evaluated": True})
+        with_both = score_answer(speech(eye_contact_ratio=0.9, blink_rate_sub=0.1, brow_tension_sub=0.1, posture_flags_per_min=0))
+        self.assertEqual(with_both["inputs_used"], {"camera": True, "microphone": True, "content_evaluated": True})
+        unevaluated = score_answer(speech(evaluation={"status": "failed"}))
+        self.assertFalse(unevaluated["inputs_used"]["content_evaluated"])
 
 
 class ScriptedAnswerTests(unittest.TestCase):
@@ -147,7 +222,8 @@ class ScriptedAnswerTests(unittest.TestCase):
         idk = score_answer(AnswerInputs(word_count=3, non_answer=True, latency_s=2.0, evaluation={"status": "skipped", "non_answer": True}))
         self.assertEqual(idk["content"], 0)
         self.assertEqual(idk["communication"], 0)
-        self.assertLessEqual(idk["overall"] or 0, 25)
+        self.assertEqual(idk["overall"], 0)
+        self.assertFalse(idk["contentEvaluated"])
 
     def test_f_camera_off_is_valid_and_flagged(self):
         self.assertIsNotNone(self.fluent["confidence"])
@@ -162,6 +238,18 @@ class ScriptedAnswerTests(unittest.TestCase):
         self.assertAlmostEqual(total, self.fluent["communication"], delta=1)
 
 
+def _fake_answer(content, communication, confidence, overall, overall_gated, provisional=False, status="ok"):
+    """A minimal score_answer()-shaped dict for session-level tests that need
+    exact, deterministic per-answer numbers rather than curve outputs."""
+    evaluation = {"status": status}
+    if status == "ok":
+        evaluation.update(relevance=4, correctness=4, completeness=4, clarity=4)
+    return {
+        "content": content, "communication": communication, "confidence": confidence, "overall": overall,
+        "overall_gated": overall_gated, "provisional": provisional, "evaluation": evaluation, "components": {},
+    }
+
+
 class SessionTests(unittest.TestCase):
     def test_mean_of_non_null_and_variation(self):
         answers = [score_answer(speech()), score_answer(speech(filler_rate=9.0, pause_rate=3.0)), score_answer(AnswerInputs())]
@@ -170,6 +258,42 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(summary["confidence"], round(sum(confidences) / len(confidences)))
         self.assertIsNotNone(summary["confidence_variation"])
         self.assertEqual(summary["wpm"], 140)
+        self.assertEqual(summary["gated_answers"], 0)  # none of these are gated
+
+    def test_session_overall_counts_gated_answers_as_zero(self):
+        good = _fake_answer(content=80, communication=70, confidence=75, overall=76, overall_gated=False)
+        gated = _fake_answer(content=0, communication=60, confidence=65, overall=0, overall_gated=True)
+        answers = [good, good, good, gated, gated]
+        summary = summarize_session(answers)
+        self.assertEqual(summary["gated_answers"], 2)
+        self.assertEqual(summary["answers_counted"], 5)  # all 5 have a real (non-None) Overall
+        self.assertEqual(summary["overall"], round((76 * 3 + 0 * 2) / 5))
+        self.assertEqual(summary["content"], round((80 * 3 + 0 * 2) / 5))  # plain average, unaffected by gating
+        self.assertEqual(summary["communication"], round((70 * 3 + 60 * 2) / 5))
+        self.assertEqual(summary["confidence"], round((75 * 3 + 65 * 2) / 5))
+
+    def test_session_overall_all_gated_is_zero(self):
+        gated = _fake_answer(content=0, communication=50, confidence=55, overall=0, overall_gated=True)
+        summary = summarize_session([gated, gated, gated])
+        self.assertEqual(summary["overall"], 0)
+        self.assertEqual(summary["gated_answers"], 3)
+        self.assertEqual(summary["answers_counted"], 3)
+
+    def test_session_overall_unevaluated_answer_not_counted_as_zero(self):
+        good = _fake_answer(content=80, communication=70, confidence=75, overall=76, overall_gated=False)
+        unevaluated = _fake_answer(content=None, communication=70, confidence=75, overall=None, overall_gated=False, status="failed")
+        summary = summarize_session([good, good, unevaluated])
+        # The unevaluated answer's missing Overall must be excluded from the
+        # mean, not treated as a 0 — only 2 of 3 answers count toward it.
+        self.assertEqual(summary["overall"], 76)
+        self.assertEqual(summary["answers_counted"], 2)
+        self.assertEqual(summary["gated_answers"], 0)
+
+    def test_session_stays_provisional_while_an_answer_is_pending(self):
+        good = _fake_answer(content=80, communication=70, confidence=75, overall=76, overall_gated=False)
+        pending = _fake_answer(content=None, communication=70, confidence=75, overall=70, overall_gated=False, provisional=True, status="pending")
+        summary = summarize_session([good, pending])
+        self.assertTrue(summary["provisional"])
 
     def test_feedback_needs_two_evaluated_answers(self):
         one = [score_answer(speech())]

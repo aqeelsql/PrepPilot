@@ -1,13 +1,22 @@
 import base64
 import re
+import secrets
+from datetime import timedelta, timezone
 
 import bcrypt
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token as google_id_token
 
-from ...shared.errors import BadRequestError, UnauthorizedError
+from ...config import settings
+from ...shared import mailer
+from ...shared.errors import BadRequestError, ServiceUnavailableError, UnauthorizedError
 from ...shared.security import generate_token
 from ...shared.utils import iso_date, now_utc, user_payload
 from ..question_gen.service import parse_and_summarize_resume
 from .repository import UserRepository
+
+_google_request = google_requests.Request()
+VERIFICATION_TOKEN_TTL = timedelta(hours=24)
 
 
 def _split_name(full_name):
@@ -42,6 +51,18 @@ def _profile(user):
 
 # ---- auth -------------------------------------------------------------
 
+def _send_verification_email(user, token):
+    link = f"{settings.FRONTEND_URL}/verify-email?token={token}"
+    mailer.send_email(
+        user["email"],
+        "Verify your PrepPilot email",
+        f"<p>Hi {user.get('firstName') or 'there'},</p>"
+        f'<p>Click the link below to verify your email and activate your PrepPilot account:</p>'
+        f'<p><a href="{link}">{link}</a></p>'
+        f"<p>This link expires in 24 hours. If you didn't create a PrepPilot account, you can ignore this email.</p>",
+    )
+
+
 def register(payload: dict):
     full_name = (payload.get("fullName") or payload.get("name") or "").strip()
     email = (payload.get("email") or "").lower().strip()
@@ -57,6 +78,7 @@ def register(payload: dict):
         raise BadRequestError("An account with this email already exists.")
 
     first_name, last_name = _split_name(full_name)
+    token = secrets.token_urlsafe(32)
     user = UserRepository.create(
         {
             "fullName": full_name,
@@ -64,15 +86,17 @@ def register(payload: dict):
             "lastName": last_name,
             "email": email,
             "password": _hash_password(password),
-            "lastLogin": now_utc(),
+            "emailVerified": False,
+            "emailVerificationToken": token,
+            "emailVerificationExpires": now_utc() + VERIFICATION_TOKEN_TTL,
         }
     )
+    _send_verification_email(user, token)
 
     return {
         "success": True,
-        "message": "Account created successfully! Welcome to PrepPilot.",
-        "token": generate_token(user["_id"]),
-        "user": user_payload(user),
+        "message": "Account created! Check your email for a verification link before signing in.",
+        "verificationRequired": True,
     }
 
 
@@ -85,8 +109,109 @@ def login(payload: dict):
         raise UnauthorizedError("Invalid email or password.")
     if not user.get("isActive", True):
         raise UnauthorizedError("Account has been deactivated. Please contact support.")
+    # Only an explicit False blocks — a doc with no emailVerified field at
+    # all predates this feature and is grandfathered in as verified.
+    if user.get("emailVerified") is False:
+        raise UnauthorizedError("Please verify your email before signing in. Check your inbox for the verification link.")
 
     user = UserRepository.update_by_id(user["_id"], {"lastLogin": now_utc()})
+    return {
+        "success": True,
+        "message": "Logged in successfully! Welcome back.",
+        "token": generate_token(user["_id"]),
+        "user": user_payload(user),
+    }
+
+
+def verify_email(payload: dict):
+    token = (payload.get("token") or "").strip()
+    if not token:
+        raise BadRequestError("Missing verification token.")
+
+    user = UserRepository.find_by_verification_token(token)
+    if not user:
+        raise BadRequestError("Invalid or expired verification link.")
+
+    expires = user.get("emailVerificationExpires")
+    if expires and expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    if not expires or now_utc() > expires:
+        raise BadRequestError("This verification link has expired. Please request a new one.")
+
+    user = UserRepository.update_by_id(
+        user["_id"],
+        {"emailVerified": True, "emailVerificationToken": None, "emailVerificationExpires": None, "lastLogin": now_utc()},
+    )
+    return {
+        "success": True,
+        "message": "Email verified! You're all set.",
+        "token": generate_token(user["_id"]),
+        "user": user_payload(user),
+    }
+
+
+def resend_verification(payload: dict):
+    email = (payload.get("email") or "").lower().strip()
+    user = UserRepository.find_by_email(email)
+    # Same response whether or not the account exists/is already verified —
+    # this endpoint must not be usable to probe which emails are registered.
+    if user and user.get("emailVerified") is False:
+        token = secrets.token_urlsafe(32)
+        user = UserRepository.update_by_id(
+            user["_id"], {"emailVerificationToken": token, "emailVerificationExpires": now_utc() + VERIFICATION_TOKEN_TTL}
+        )
+        _send_verification_email(user, token)
+    return {"success": True, "message": "If that email needs verification, we've sent a new link."}
+
+
+def google_login(payload: dict):
+    """Sign in (or register, or link to an existing password account with the
+    same email) with a Google ID token minted client-side by Google Identity
+    Services. We never see a password or a Google secret — the token itself
+    is cryptographically verified against Google's own public keys."""
+    if not settings.GOOGLE_CLIENT_ID:
+        raise ServiceUnavailableError("Google sign-in is not configured.")
+
+    token = (payload.get("idToken") or payload.get("credential") or "").strip()
+    if not token:
+        raise BadRequestError("Missing Google credential.")
+
+    try:
+        claims = google_id_token.verify_oauth2_token(token, _google_request, settings.GOOGLE_CLIENT_ID)
+    except ValueError:
+        raise UnauthorizedError("Invalid Google credential.")
+
+    email = (claims.get("email") or "").lower().strip()
+    if not email or not claims.get("email_verified"):
+        raise UnauthorizedError("Google account has no verified email.")
+
+    user = UserRepository.find_by_email(email)
+    if user:
+        if not user.get("isActive", True):
+            raise UnauthorizedError("Account has been deactivated. Please contact support.")
+        # Auto-link: a password account signing in with Google for the first
+        # time just gains a googleId (and, since Google already verified
+        # this email, emailVerified — unblocking its password login too).
+        user = UserRepository.update_by_id(
+            user["_id"], {"googleId": claims.get("sub"), "emailVerified": True, "lastLogin": now_utc()}
+        )
+    else:
+        full_name = (claims.get("name") or email.split("@")[0]).strip()
+        first_name, last_name = _split_name(full_name)
+        user = UserRepository.create(
+            {
+                "fullName": full_name,
+                "firstName": first_name,
+                "lastName": last_name,
+                "email": email,
+                "password": None,
+                "googleId": claims.get("sub"),
+                "emailVerified": True,
+                "profilePicture": claims.get("picture"),
+                "lastLogin": now_utc(),
+            }
+        )
+
     return {
         "success": True,
         "message": "Logged in successfully! Welcome back.",
@@ -147,6 +272,11 @@ def upload_avatar(current_user: dict, file_bytes: bytes, mimetype: str):
     avatar_url = f"data:{mimetype};base64,{encoded}"
     user = UserRepository.update_by_id(current_user["_id"], {"avatarUrl": avatar_url, "profilePicture": avatar_url})
     return {"success": True, "message": "Avatar updated successfully.", "avatarUrl": avatar_url, "user": _profile(user)}
+
+
+def delete_avatar(current_user: dict):
+    user = UserRepository.update_by_id(current_user["_id"], {"avatarUrl": None, "profilePicture": None})
+    return {"success": True, "message": "Avatar removed successfully.", "user": _profile(user)}
 
 
 def get_resume(current_user: dict):

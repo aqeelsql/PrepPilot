@@ -11,6 +11,7 @@ const InterviewSetup = () => {
   const [roles, setRoles] = useState([]);
   const [jobRole, setJobRole] = useState('');
   const [jobDescription, setJobDescription] = useState('');
+  const [startDifficulty, setStartDifficulty] = useState('medium');
   const [resume, setResume] = useState(null);
   const [existingResume, setExistingResume] = useState(null);
   const [useExisting, setUseExisting] = useState(true);
@@ -70,6 +71,7 @@ const InterviewSetup = () => {
       const formData = new FormData();
       formData.append('jobRole', trimmedJobRole);
       formData.append('jobDescription', jobDescription);
+      formData.append('startDifficulty', startDifficulty);
       if (resume && !useExisting) formData.append('resumeFile', resume);
 
       const setupStartedAt = performance.now();
@@ -141,6 +143,15 @@ const InterviewSetup = () => {
               </div>
             )}
             {error && <em className="field-error">{error}</em>}
+          </label>
+
+          <label className="field">
+            <span>Starting difficulty</span>
+            <select value={startDifficulty} onChange={(event) => setStartDifficulty(event.target.value)}>
+              <option value="easy">Easy</option>
+              <option value="medium">Medium</option>
+              <option value="hard">Hard</option>
+            </select>
           </label>
 
           <label className="field">

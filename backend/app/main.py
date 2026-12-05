@@ -13,6 +13,7 @@ from pymongo.errors import PyMongoError, ServerSelectionTimeoutError
 
 from .config import settings
 from .database import init_db
+from .shared import debug_audio
 from .shared.errors import AppError
 
 logging.basicConfig(
@@ -21,6 +22,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("prepPilot")
 
+from .modules.admin.router import router as admin_router  # noqa: E402
 from .modules.feedback.router import dashboard_router, history_router, insights_router
 from .modules.feedback.router import interview_router as feedback_interview_router  # noqa: E402
 from .modules.interview.router import router as interview_router  # noqa: E402
@@ -44,6 +46,7 @@ app.add_middleware(
 @app.on_event("startup")
 def on_startup():
     init_db()
+    debug_audio.warn_if_enabled()
     logger.info("GROQ_API_KEY  : %s", ("SET (len=%d)" % len(settings.GROQ_API_KEY)) if settings.GROQ_API_KEY else "NOT SET — LLM questions disabled")
     logger.info("GROQ_MODEL    : %s", settings.GROQ_MODEL)
     logger.info("DEEPGRAM_KEY  : %s", "SET" if settings.DEEPGRAM_API_KEY else "NOT SET — STT disabled")
@@ -69,6 +72,7 @@ app.include_router(dashboard_router, prefix="/api/dashboard")
 app.include_router(history_router, prefix="/api/interviews")
 app.include_router(insights_router, prefix="/api/insights")
 app.include_router(voice_router)
+app.include_router(admin_router, prefix="/api/admin")
 
 
 # ---- error handlers (mirrors Flask's @app.errorhandler blocks exactly) ---

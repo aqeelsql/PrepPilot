@@ -34,7 +34,7 @@ def text_to_speech(text):
         from deepgram import SpeakOptions
 
         options = SpeakOptions(
-            model="aura-orion-en",
+            model=os.getenv("DEEPGRAM_TTS_MODEL") or "aura-orion-en",
             encoding="linear16",
             container="wav",
         )

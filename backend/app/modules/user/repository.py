@@ -19,12 +19,22 @@ class UserRepository:
         return cls.collection().find_one({"email": (email or "").lower().strip()})
 
     @classmethod
+    def find_by_verification_token(cls, token):
+        if not token:
+            return None
+        return cls.collection().find_one({"emailVerificationToken": token})
+
+    @classmethod
     def create(cls, data):
         timestamp = now_utc()
         payload = {
             **data,
             "email": data["email"].lower().strip(),
             "isActive": True,
+            # Missing on every pre-admin-module document too — read sites
+            # must treat a missing role as "user" rather than requiring a
+            # migration (see admin/repository.py's role_query).
+            "role": data.get("role", "user"),
             "aiCredits": data.get("aiCredits", 50),
             "profilePicture": data.get("profilePicture"),
             "avatarUrl": data.get("avatarUrl"),

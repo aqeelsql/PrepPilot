@@ -34,6 +34,17 @@ class Settings:
     # question. See question_gen/service.py.
     GROQ_MODEL_FALLBACK = os.getenv("GROQ_MODEL_FALLBACK", "")
     DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "")
+    # "Sign in with Google" (see user/service.py's google_login). Empty
+    # disables the feature with a clear error, never a silently-unverified
+    # token.
+    GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
+    # Email verification for the password signup form (see
+    # shared/mailer.py, user/service.py's register()/verify_email()).
+    # Gmail SMTP with an App Password (needs 2FA enabled on that account):
+    # Google Account > Security > 2-Step Verification > App passwords.
+    SMTP_EMAIL = os.getenv("SMTP_EMAIL", "")
+    SMTP_APP_PASSWORD = os.getenv("SMTP_APP_PASSWORD", "")
+    FRONTEND_URL = os.getenv("CLIENT_URL", "http://localhost:3000").split(",")[0].strip()
 
     @staticmethod
     def jwt_delta():

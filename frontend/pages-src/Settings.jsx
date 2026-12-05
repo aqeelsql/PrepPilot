@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import api from '../config/api';
 import Toast from '../components/Toast';
@@ -24,7 +24,18 @@ const Settings = ({ tab = 'profile' }) => {
   const [uploading, setUploading] = useState(false);
   const [toast, setToast] = useState(null);
   const [confirm, setConfirm] = useState(null);
+  const [avatarMenuOpen, setAvatarMenuOpen] = useState(false);
+  const avatarRef = useRef(null);
   const router = useRouter();
+
+  useEffect(() => {
+    if (!avatarMenuOpen) return undefined;
+    const closeIfOutside = (event) => {
+      if (avatarRef.current && !avatarRef.current.contains(event.target)) setAvatarMenuOpen(false);
+    };
+    document.addEventListener('mousedown', closeIfOutside);
+    return () => document.removeEventListener('mousedown', closeIfOutside);
+  }, [avatarMenuOpen]);
 
   useEffect(() => {
     const load = async () => {
@@ -79,6 +90,19 @@ const Settings = ({ tab = 'profile' }) => {
       setToast({ type: 'success', message: 'Avatar updated.' });
     } catch (error) {
       setToast({ type: 'error', message: error.response?.data?.message || 'Unable to upload avatar.' });
+    }
+  };
+
+  const removeAvatar = async () => {
+    try {
+      await api.delete('/user/avatar');
+      const updatedProfile = { ...profile, avatarUrl: null };
+      setProfile(updatedProfile);
+      updateUser(updatedProfile);
+      setConfirm(null);
+      setToast({ type: 'success', message: 'Avatar removed.' });
+    } catch (error) {
+      setToast({ type: 'error', message: error.response?.data?.message || 'Unable to remove avatar.' });
     }
   };
 
@@ -156,12 +180,38 @@ const Settings = ({ tab = 'profile' }) => {
 
       {tab === 'profile' && (
         <section className="panel settings-panel">
-          <div className="avatar-upload">
-            <div className="avatar avatar--large">
+          <div className="avatar-edit" ref={avatarRef}>
+            <button
+              type="button"
+              className="avatar avatar--large avatar-button avatar--editable"
+              onClick={() => setAvatarMenuOpen((value) => !value)}
+              aria-haspopup="true"
+              aria-expanded={avatarMenuOpen}
+              aria-label={profile.avatarUrl ? 'Edit avatar' : 'Add avatar'}
+            >
               {profile.avatarUrl ? <img src={profile.avatarUrl} alt="Profile avatar" /> : `${profile.firstName?.[0] || 'P'}${profile.lastName?.[0] || 'P'}`}
-            </div>
-            <input id="avatar-input" type="file" accept="image/*" onChange={(event) => uploadAvatar(event.target.files[0])} />
-            <label htmlFor="avatar-input" className="secondary-button">Upload Avatar</label>
+              <span className="avatar-edit__icon" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 20h9" />
+                  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                </svg>
+              </span>
+            </button>
+            <input id="avatar-input" type="file" accept="image/*" onChange={(event) => { uploadAvatar(event.target.files[0]); setAvatarMenuOpen(false); }} />
+            {avatarMenuOpen && (
+              <div className="avatar-edit__menu">
+                <label htmlFor="avatar-input" className="avatar-edit__option">{profile.avatarUrl ? 'Change photo' : 'Add photo'}</label>
+                {profile.avatarUrl && (
+                  <button
+                    type="button"
+                    className="avatar-edit__option avatar-edit__option--danger"
+                    onClick={() => { setAvatarMenuOpen(false); setConfirm('avatar'); }}
+                  >
+                    Remove photo
+                  </button>
+                )}
+              </div>
+            )}
           </div>
           <div className="form-grid form-grid--two">
             {[
@@ -258,7 +308,12 @@ const Settings = ({ tab = 'profile' }) => {
             <p>{confirm === 'account' ? 'Type DELETE mentally, then confirm to permanently delete your account.' : 'This will remove the selected data.'}</p>
             <div className="button-row">
               <button className="secondary-button" onClick={() => setConfirm(null)}>Cancel</button>
-              <button className="gradient-button danger-gradient" onClick={confirm === 'resume' ? deleteResume : confirm === 'sessions' ? deleteSessions : deleteAccount}>Confirm</button>
+              <button
+                className="gradient-button danger-gradient"
+                onClick={confirm === 'resume' ? deleteResume : confirm === 'avatar' ? removeAvatar : confirm === 'sessions' ? deleteSessions : deleteAccount}
+              >
+                Confirm
+              </button>
             </div>
           </div>
         </div>

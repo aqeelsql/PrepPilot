@@ -91,6 +91,17 @@ const ReportSummary = () => {
           {summary.feedbackMessage || (pending ? 'Evaluating your answers...' : 'Not enough data for a recommendation yet.')}
         </blockquote>
 
+        <div className="summary-weaknesses">
+          <p className="eyebrow">Weaknesses (AI estimate)</p>
+          {summary.weaknesses?.length ? (
+            summary.weaknesses.map((item) => (
+              <p key={item}><span className="inline-status inline-status--danger">Needs work</span> {item}</p>
+            ))
+          ) : (
+            <p className="muted">{pending ? 'Evaluating...' : 'Not enough data'}</p>
+          )}
+        </div>
+
         <div className="button-row">
           <Link className="gradient-button" href={`/interview/${sessionId}/report`}>View Detailed Report</Link>
           <Link className="secondary-button" href="/dashboard">Back to Dashboard</Link>

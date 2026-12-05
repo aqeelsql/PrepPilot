@@ -8,6 +8,19 @@ consume later, so every score carries an explicit `coverage`.
 Missing-data rule: a null component is dropped and the remaining weights are
 rescaled to sum to 1; `coverage` is the original weight that was available.
 Below MIN_COVERAGE the combined score is null ("insufficient data").
+
+Overall gate: an answer's Overall is forced to K.GATED_OVERALL_VALUE (default
+0) when Content is 0, the evaluator flagged off_topic (or relevance <= 1), or
+the local non-answer rule fired — see `gate_reason` in `score_answer`'s
+output. Content/Communication/Confidence are never touched by this gate.
+Never fires when Content is None (skipped/failed/pending evaluation): those
+keep the ordinary renormalised Overall, flagged `contentEvaluated: False`.
+
+Session Overall (`summarize_session`) is the mean of the per-answer Overall
+values that are not None — a gated answer's 0 counts toward that mean like
+any other value; an unevaluated answer's None is excluded, not treated as 0.
+`answers_counted` / `gated_answers` report how many answers went into that
+mean and how many of them were gated.
 """
 
 from dataclasses import asdict, dataclass, field, fields
@@ -182,6 +195,24 @@ def score_answer(inputs: AnswerInputs) -> dict:
     confidence, confidence_coverage = combine(component_scores, K.CONFIDENCE_WEIGHTS)
     overall, overall_coverage = combine({"content": content, "communication": communication, "confidence": confidence}, K.OVERALL_WEIGHTS)
 
+    # Overall gate: a non-answer or an off-topic/zero-content answer must not
+    # let a fluent, calm delivery carry Overall — Communication/Confidence
+    # stay as computed (and visible) so the candidate still sees delivery
+    # feedback; only Overall is forced to the gated value. Never fires when
+    # Content is None (skipped/failed/pending): those keep today's
+    # renormalised Overall, gated or not is simply unknown without content.
+    if non_answer:
+        gate_reason = "non_answer"
+    elif evaluation_ok and (evaluation["off_topic"] or evaluation["relevance"] <= 1):
+        gate_reason = "off_topic"
+    elif evaluation_ok and content == 0:
+        gate_reason = "content_zero"
+    else:
+        gate_reason = None
+    overall_gated = gate_reason is not None
+    if overall_gated:
+        overall = K.GATED_OVERALL_VALUE
+
     composites = {
         "communication": (K.COMMUNICATION_WEIGHTS, communication_coverage),
         "confidence": (K.CONFIDENCE_WEIGHTS, confidence_coverage),
@@ -210,6 +241,14 @@ def score_answer(inputs: AnswerInputs) -> dict:
         "overall": _round(overall, 0),
         "coverage": {"communication": communication_coverage, "confidence": confidence_coverage, "overall": overall_coverage},
         "provisional": status == "pending",
+        "contentEvaluated": evaluation_ok,  # False for skipped/failed/pending: content was never actually judged
+        "inputs_used": {
+            "camera": inputs.eye_contact_ratio is not None,
+            "microphone": inputs.voiced_s is not None,
+            "content_evaluated": evaluation_ok,
+        },
+        "overall_gated": overall_gated,
+        "gate_reason": gate_reason,
         "components": components,
         "flags": flags,
         "events": inputs.vision_events or {},
@@ -304,11 +343,16 @@ def summarize_session(answer_scores, wpms=()):
         name: _mean_or_none([(scores.get("components") or {}).get(name, {}).get("score") for scores in answer_scores])
         for name in COMPONENT_LABELS
     }
+    overall_series = series("overall")
     return {
         "content": _round(_mean_or_none(series("content")), 0),
         "communication": _round(_mean_or_none(series("communication")), 0),
         "confidence": _round(_mean_or_none(series("confidence")), 0),
-        "overall": _round(_mean_or_none(series("overall")), 0),
+        "overall": _round(_mean_or_none(overall_series), 0),
+        # Of the answers whose Overall counted toward the mean above, how many
+        # were gated to K.GATED_OVERALL_VALUE (content_zero / off_topic / non_answer).
+        "answers_counted": sum(1 for value in overall_series if value is not None),
+        "gated_answers": sum(1 for scores in answer_scores if scores.get("overall_gated")),
         # Std of per-answer Confidence, in points (needs >= 2 answers).
         "confidence_variation": _round(pstdev(confidences), 1) if len(confidences) >= 2 else None,
         "wpm": _round(_mean_or_none(list(wpms)), 0),

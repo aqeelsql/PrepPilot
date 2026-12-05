@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
+import GoogleSignInButton from '../components/GoogleSignInButton';
 
 const passwordChecks = (password) => ({
   length: password.length >= 8,
@@ -24,8 +25,9 @@ const RegisterPage = () => {
   const [localError, setLocalError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [verificationSent, setVerificationSent] = useState(false);
 
-  const { register, isAuthenticated, clearError } = useAuth();
+  const { register, googleLogin, isAuthenticated, clearError } = useAuth();
   const router = useRouter();
 
   useEffect(() => {
@@ -65,6 +67,18 @@ const RegisterPage = () => {
     setIsSubmitting(false);
 
     if (result.success) {
+      setVerificationSent(true);
+    } else {
+      setLocalError(result.message);
+    }
+  };
+
+  const handleGoogleCredential = async (idToken) => {
+    setLocalError('');
+    setIsSubmitting(true);
+    const result = await googleLogin(idToken);
+    setIsSubmitting(false);
+    if (result.success) {
       setSuccess(true);
       setTimeout(() => router.replace('/dashboard'), 1200);
     } else {
@@ -99,10 +113,15 @@ const RegisterPage = () => {
 
           {success && (
             <div className="auth-alert auth-alert--success" role="status">
-              Account created. Redirecting to your dashboard...
+              Signed in with Google. Redirecting to your dashboard...
             </div>
           )}
 
+          {verificationSent ? (
+            <div className="auth-alert auth-alert--success" role="status">
+              Account created! Check <strong>{formData.email.trim()}</strong> for a verification link, then sign in.
+            </div>
+          ) : (
           <form className="auth-form" onSubmit={handleSubmit} noValidate>
             <div className="form-group">
               <label className="form-label" htmlFor="fullName">Full name</label>
@@ -245,6 +264,14 @@ const RegisterPage = () => {
               )}
             </button>
           </form>
+          )}
+
+          {!verificationSent && (
+            <>
+              <div className="auth-divider"><span>or</span></div>
+              <GoogleSignInButton onCredential={handleGoogleCredential} disabled={isSubmitting || success} />
+            </>
+          )}
 
           <p className="auth-switch">
             Already have an account? <Link href="/login">Sign in</Link>

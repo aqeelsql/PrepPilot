@@ -22,13 +22,15 @@ import { blendshapeScore, estimateYawDegrees, eyeGaze, faceBoundingBox, headPose
 
 // Loaded once per browser tab and reused across interview sessions/questions
 // — the model asset is a few MB, no reason to refetch/reinitialize it for
-// every recording.
-let landmarkerPromise = null;
-const getFaceLandmarker = () => {
-  if (!landmarkerPromise) {
-    landmarkerPromise = FilesetResolver.forVisionTasks(C.WASM_ASSET_PATH).then((filesetResolver) =>
+// every recording. Cached per delegate ('GPU' | 'CPU') so a CPU fallback
+// (see _recoverWithCpuDelegate below) doesn't disturb the default GPU
+// instance other trackers in the same tab are using.
+const landmarkerPromises = {};
+const getFaceLandmarker = (delegate = 'GPU') => {
+  if (!landmarkerPromises[delegate]) {
+    landmarkerPromises[delegate] = FilesetResolver.forVisionTasks(C.WASM_ASSET_PATH).then((filesetResolver) =>
       FaceLandmarker.createFromOptions(filesetResolver, {
-        baseOptions: { modelAssetPath: C.MODEL_ASSET_PATH, delegate: 'GPU' },
+        baseOptions: { modelAssetPath: C.MODEL_ASSET_PATH, delegate },
         runningMode: 'VIDEO',
         outputFaceBlendshapes: true,
         outputFacialTransformationMatrixes: true,
@@ -36,7 +38,7 @@ const getFaceLandmarker = () => {
       })
     );
   }
-  return landmarkerPromise;
+  return landmarkerPromises[delegate];
 };
 
 // A transient blink lasts a couple of frames and isn't itself a sign of
@@ -127,6 +129,36 @@ export class VisionSessionTracker {
     this.window = emptyWindow();
     this.answer = emptyAnswer();
     this.openEpisodes = {}; // type -> start ms of a condition currently holding
+
+    // detectForVideo() can throw every call on some GPU/driver/VM
+    // combinations (WebGL context unavailable or lost) — see _sample() and
+    // _recoverWithCpuDelegate(). Tracked so a run of failures is logged
+    // once and recovered from, instead of silently producing zero vision
+    // data (and "camera not used" on the report) for the whole interview.
+    this.consecutiveDetectFailures = 0;
+    this.warnedDetectFailure = false;
+    this.cpuFallbackAttempted = false;
+    this.recoveringDelegate = false;
+  }
+
+  // Swaps in a CPU-delegate FaceLandmarker instance, tried once per session
+  // after GPU_FAILURE_CPU_FALLBACK_AFTER consecutive detect failures (see
+  // _sample()). CPU is slower but far more consistently available than the
+  // GPU delegate, which can fail to produce a working WebGL context on some
+  // hardware/drivers/VMs while still loading the model successfully.
+  async _recoverWithCpuDelegate() {
+    this.recoveringDelegate = true;
+    console.warn('[Vision] Repeated detection failures on the GPU delegate — retrying with the CPU delegate.');
+    try {
+      const landmarker = await getFaceLandmarker('CPU');
+      if (!this.running) return; // stop() may have been called while awaiting
+      this.landmarker = landmarker;
+      this.consecutiveDetectFailures = 0;
+    } catch (error) {
+      console.warn('[Vision] CPU delegate fallback also failed to load — vision tracking stays disabled for this session:', error);
+    } finally {
+      this.recoveringDelegate = false;
+    }
   }
 
   async start(videoEl) {
@@ -264,7 +296,22 @@ export class VisionSessionTracker {
     let result;
     try {
       result = this.landmarker.detectForVideo(this.videoEl, performance.now());
-    } catch {
+      this.consecutiveDetectFailures = 0;
+    } catch (error) {
+      // Was a bare `catch { return; }` — every single failed sample was
+      // fully silent, so a GPU-delegate failure (common on some
+      // hardware/VMs) produced zero vision data for the whole interview
+      // with no sign anywhere that anything was wrong, including no "No
+      // face detected" warning (that also needs a successful detect call).
+      this.consecutiveDetectFailures += 1;
+      if (!this.warnedDetectFailure) {
+        this.warnedDetectFailure = true;
+        console.warn('[Vision] FaceLandmarker.detectForVideo failed — the camera preview may look fine while no vision data is being captured:', error);
+      }
+      if (this.consecutiveDetectFailures >= C.GPU_FAILURE_CPU_FALLBACK_AFTER && !this.cpuFallbackAttempted && !this.recoveringDelegate) {
+        this.cpuFallbackAttempted = true;
+        this._recoverWithCpuDelegate();
+      }
       return;
     }
     const landmarks = result?.faceLandmarks?.[0];

@@ -70,6 +70,21 @@ const LIVE_TRANSCRIPT_FRAME_MS = 10;
 const SCRIPT_PROCESSOR_BUFFER_SIZE = 256;
 const MAX_PENDING_PCM_CHUNKS = Math.ceil(10000 / LIVE_TRANSCRIPT_FRAME_MS);
 const AUDIO_WORKLET_VERSION = 'stt-realtime-10ms-v2';
+// Hard cap on how long "stop recording" waits for Deepgram's trailing final
+// transcript before giving up and proceeding with whatever's accumulated so
+// far — only actually incurred now when there's genuinely unflushed interim
+// speech (see finalizeLiveTranscript's early-exit), so this can stay short:
+// 400ms comfortably covers the typical sub-200ms round trip for a real
+// pending finalize without adding a noticeable pause when it does fire.
+const FINALIZE_WAIT_MS = 400;
+
+// `true`/`false` as a build-time env var overrides these getUserMedia audio
+// constraints; current values (all on) are the default, unchanged. Useful
+// for A/B testing accuracy with noise suppression / AGC off — see README.
+const envFlag = (value, fallback) => (value === undefined || value === '' ? fallback : value !== 'false');
+const STT_ECHO_CANCELLATION = envFlag(process.env.NEXT_PUBLIC_STT_ECHO_CANCELLATION, true);
+const STT_NOISE_SUPPRESSION = envFlag(process.env.NEXT_PUBLIC_STT_NOISE_SUPPRESSION, true);
+const STT_AUTO_GAIN_CONTROL = envFlag(process.env.NEXT_PUBLIC_STT_AUTO_GAIN_CONTROL, true);
 
 const mergeTranscriptSegment = (current, segment) => {
   const base = (current || '').replace(/\s+/g, ' ').trim();
@@ -339,6 +354,64 @@ const InterviewSession = () => {
       prefetchedNextRef.current.delete(prefetchKey);
     }
   }, [index, sessionId, totalQuestions]);
+
+  // Asks the backend to force Deepgram to finalize whatever audio it has
+  // buffered right now (the last second or so of speech, which Deepgram's
+  // own endpointing silence-wait usually hasn't finalized yet the instant
+  // recording stops) and waits — capped at FINALIZE_WAIT_MS — for the
+  // "finalized" ack before the caller is allowed to close the socket and
+  // read the accumulated transcript. A no-op (resolves immediately) if the
+  // live socket was never connected, so it never blocks the fallback path.
+  //
+  // Also a no-op whenever there's no outstanding interim text: if the
+  // speaker paused before stopping, Deepgram has *already* finalized
+  // everything on its own (normal endpointing) — there's nothing left to
+  // finalize, so Deepgram sends no response to a Finalize request in that
+  // case, and waiting here would just burn the full timeout on every single
+  // answer for no benefit. Only worth asking (and waiting) when there's
+  // genuinely unflushed speech at risk of being lost.
+  const finalizeLiveTranscript = useCallback(
+    () =>
+      new Promise((resolve) => {
+        const socket = liveSocketRef.current;
+        if (
+          !socket ||
+          socket.readyState !== WebSocket.OPEN ||
+          !liveSocketReadyRef.current ||
+          !liveInterimTranscriptRef.current.trim()
+        ) {
+          resolve();
+          return;
+        }
+
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          socket.removeEventListener('message', onMessage);
+          window.clearTimeout(timer);
+          resolve();
+        };
+
+        const onMessage = (event) => {
+          try {
+            if (JSON.parse(event.data).type === 'finalized') finish();
+          } catch {
+            // Not JSON, or not the message we're waiting for — ignore;
+            // the main socket.onmessage handler still processes it normally.
+          }
+        };
+
+        socket.addEventListener('message', onMessage);
+        const timer = window.setTimeout(finish, FINALIZE_WAIT_MS);
+        try {
+          socket.send(JSON.stringify({ type: 'finalize' }));
+        } catch {
+          finish();
+        }
+      }),
+    []
+  );
 
   const closeLiveTranscriptSocket = useCallback(() => {
     const socket = liveSocketRef.current;
@@ -654,7 +727,13 @@ const InterviewSession = () => {
     const tracker = new VisionSessionTracker({
       onSummary: (summary) => {
         if (!sessionId) return undefined;
-        return api.post(`/interview/${sessionId}/vision-summary`, summary).catch(() => {});
+        // Fire-and-forget by design (must never block the interview), but a
+        // repeatedly failing POST here is exactly what makes the report
+        // show "camera not used" despite the camera genuinely working —
+        // worth a console trace instead of being fully silent.
+        return api.post(`/interview/${sessionId}/vision-summary`, summary).catch((error) => {
+          console.warn('[Vision] vision-summary POST failed — this window will be missing from the report:', error);
+        });
       },
       onNudge: (nudge) => {
         if (!isTutor) return;
@@ -680,9 +759,9 @@ const InterviewSession = () => {
     if (streamRef.current) return streamRef.current;
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
+        echoCancellation: STT_ECHO_CANCELLATION,
+        noiseSuppression: STT_NOISE_SUPPRESSION,
+        autoGainControl: STT_AUTO_GAIN_CONTROL,
         channelCount: { ideal: 1 },
         sampleRate: { ideal: LIVE_TRANSCRIPT_SAMPLE_RATE },
         sampleSize: { ideal: 16 },
@@ -999,9 +1078,11 @@ const InterviewSession = () => {
       if (!recorder || recorder.state === 'inactive') {
         setIsRecording(false);
         stopLivePcmStream();
-        closeLiveTranscriptSocket();
-        stopPeriodicTranscription();
-        resolve(audioBlobRef.current);
+        finalizeLiveTranscript().finally(() => {
+          closeLiveTranscriptSocket();
+          stopPeriodicTranscription();
+          resolve(audioBlobRef.current);
+        });
         return;
       }
 
@@ -1019,18 +1100,25 @@ const InterviewSession = () => {
         recordingStartedAtRef.current = null;
         setIsRecording(false);
         stopLivePcmStream();
-        closeLiveTranscriptSocket();
-        stopPeriodicTranscription();
-        resolve(blob);
+        // Wait (bounded) for Deepgram's trailing final before closing the
+        // socket — otherwise the last second or so of speech is read into
+        // the transcript before it's even arrived. See finalizeLiveTranscript.
+        finalizeLiveTranscript().finally(() => {
+          closeLiveTranscriptSocket();
+          stopPeriodicTranscription();
+          resolve(blob);
+        });
       };
 
       try {
         recorder.stop();
       } catch {
         stopLivePcmStream();
-        closeLiveTranscriptSocket();
-        stopPeriodicTranscription();
-        resolve(null);
+        finalizeLiveTranscript().finally(() => {
+          closeLiveTranscriptSocket();
+          stopPeriodicTranscription();
+          resolve(null);
+        });
       }
     });
 
@@ -1232,6 +1320,7 @@ const InterviewSession = () => {
 
           <p className="eyebrow">Question {index + 1} of {totalQuestions}</p>
           <h2>{currentQuestion.questionText}</h2>
+          {currentQuestion.adaptiveNote && <p className="muted">{currentQuestion.adaptiveNote}</p>}
 
           <div className="speech-controls">
             {isAiSpeaking ? (

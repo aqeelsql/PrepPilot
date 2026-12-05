@@ -37,6 +37,9 @@ const SCORE_LABELS = { confidence: 'Confidence (estimate)', communication: 'Comm
 // Scores that depend on the LLM evaluation (Communication uses its clarity
 // rating) are provisional until it lands.
 const EVALUATION_DEPENDENT = new Set(['communication', 'answerQuality', 'overall']);
+// Adaptive difficulty (backend question_gen/adaptive.py); null/undefined
+// when the feature was off for this question.
+const ADAPTIVE_BAND_LABELS = { low: 'Low', mid: 'Mid', high: 'High' };
 const REPORT_REFRESH_MS = 3000;
 const RATING_LABELS = { relevance: 'Relevance', correctness: 'Correctness', completeness: 'Completeness', clarity: 'Clarity' };
 const COMPONENT_LABELS = {
@@ -156,6 +159,15 @@ const PerformanceReport = () => {
     });
   };
 
+  // "Download as PDF" = the browser's own print-to-PDF (no extra dependency,
+  // works everywhere, and prints exactly what's on screen). Every
+  // accordion item must be open first, since a collapsed one never rendered
+  // its body into the DOM for print to pick up.
+  const handleExportPdf = () => {
+    setOpenItems(new Set((report?.questionBreakdown || []).map((_, i) => i)));
+    requestAnimationFrame(() => requestAnimationFrame(() => window.print()));
+  };
+
   if (loading) return <SkeletonLoader rows={6} />;
   if (!report) return <div className="panel">Report not found.</div>;
 
@@ -175,10 +187,17 @@ const PerformanceReport = () => {
         </div>
         <div className="button-row">
           <span className="overall-badge">{scoreText(report.overallScore, pending)} Overall (estimate)</span>
-          <button className="secondary-button" onClick={() => console.log('Export PDF requested')}>Export PDF</button>
-          <button className="secondary-button" onClick={() => console.log('Share requested')}>Share</button>
+          <button className="secondary-button no-print" onClick={handleExportPdf}>Export PDF</button>
+          <button className="secondary-button no-print" onClick={() => console.log('Share requested')}>Share</button>
         </div>
       </section>
+
+      {report.gatedAnswers > 0 && (
+        <p className="muted">
+          {report.gatedAnswers} of {report.answersCounted} answers did not address the question. Overall is the
+          average of the per-answer scores, and these answers count as 0.
+        </p>
+      )}
 
       <section className="stats-grid">
         {Object.entries(report.scores).map(([label, value]) => (
@@ -305,11 +324,24 @@ const PerformanceReport = () => {
           const evaluation = item.evaluation || {};
           const itemPending = evaluation.status === 'pending';
           const metrics = item.metrics || {};
+          // contentEvaluated is undefined on answers scored before this field
+          // existed; treat that as "evaluated" (its real status already shows
+          // correctly via scoreText), only === false is the new, explicit case.
+          const contentNotEvaluated = !itemPending && item.scoring?.contentEvaluated === false;
+          const overallGated = Boolean(item.scoring?.overall_gated);
+          const contentBadgeText = contentNotEvaluated ? 'Content not evaluated' : `Content (AI estimate) ${scoreText(item.answerScore, itemPending)}`;
           return (
           <div className="accordion-item" key={item.question}>
             <button onClick={() => toggleItem(index)}>
-              <span>Q{item.question}: {item.questionText}</span>
-              <strong>{item.answered === false ? 'Not answered' : `Content ${scoreText(item.answerScore, itemPending)}`}</strong>
+              <span>
+                Q{item.question}: {item.questionText}
+                {ADAPTIVE_BAND_LABELS[item.adaptiveBand] && (
+                  <span className="badge badge--success accordion-band-badge">
+                    {ADAPTIVE_BAND_LABELS[item.adaptiveBand]} difficulty
+                  </span>
+                )}
+              </span>
+              <strong>{item.answered === false ? 'Not answered' : contentNotEvaluated ? 'Content not evaluated' : `Content ${scoreText(item.answerScore, itemPending)}`}</strong>
             </button>
             {openItems.has(index) && (
               <div className="accordion-body">
@@ -318,7 +350,7 @@ const PerformanceReport = () => {
                     <span className="badge badge--warning">Not answered</span>
                   ) : (
                     <>
-                      <span className="badge badge--success">Content (AI estimate) {scoreText(item.answerScore, itemPending)}</span>
+                      <span className={`badge ${contentNotEvaluated ? 'badge--warning' : 'badge--success'}`}>{contentBadgeText}</span>
                       <span className="badge badge--success">Communication {scoreText(item.communicationScore, itemPending)}</span>
                       <span className="badge badge--success">Confidence {scoreText(item.confidenceLevel)}</span>
                       <span className="badge badge--success">Overall {scoreText(item.overallScore, itemPending)}</span>
@@ -331,6 +363,10 @@ const PerformanceReport = () => {
                     </>
                   )}
                 </div>
+                {overallGated && (
+                  <p className="muted">Overall is 0 because the answer did not address the question.</p>
+                )}
+                {item.adaptiveNote && <p className="muted">{item.adaptiveNote}</p>}
                 <div className="accordion-answer-block">
                   <p className="accordion-answer-label">Your Answer</p>
                   <p className="accordion-answer-text">

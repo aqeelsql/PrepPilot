@@ -40,22 +40,32 @@ def _extract_best_alternative(response):
 
 
 def _extract_words(alternative):
-    """Deepgram returns per-word start/end timestamps (seconds) on every
-    alternative by default. Used by voice.batch_analyzer for pause/pace
-    counts over the full answer, and mirrors what the live path extracts
-    from streaming results."""
+    """Deepgram returns per-word start/end timestamps (seconds) and a
+    per-word confidence (0-1) on every alternative by default. Timestamps
+    are used by voice.batch_analyzer for pause/pace counts over the full
+    answer; confidence isn't consumed by scoring — it's carried through so
+    the frontend can flag low-confidence words. Mirrors what the live path
+    extracts from streaming results."""
     words = alternative.get("words") or []
     return [
-        {"word": (w.get("word") or w.get("punctuated_word") or "").strip(), "start": w.get("start"), "end": w.get("end")}
+        {
+            "word": (w.get("word") or w.get("punctuated_word") or "").strip(),
+            "start": w.get("start"),
+            "end": w.get("end"),
+            "confidence": w.get("confidence"),
+        }
         for w in words
         if w.get("start") is not None and w.get("end") is not None
     ]
 
 
-def _options(keyword_list=None):
+def _options(keyword_list=None, model=None, language=None):
+    """`model`/`language` override the env defaults — used by
+    scripts/replay_answer_audio.py to A/B different models/languages
+    against the same saved audio without touching the environment."""
     return PrerecordedOptions(
-        model=os.getenv("DEEPGRAM_STT_MODEL", "nova-2"),
-        language=os.getenv("DEEPGRAM_LANGUAGE", "en-US"),
+        model=model or os.getenv("DEEPGRAM_STT_MODEL", "nova-2"),
+        language=language or os.getenv("DEEPGRAM_LANGUAGE", "en-US"),
         keywords=keyword_list or None,
         smart_format=True,
         punctuate=True,
@@ -67,10 +77,11 @@ def _options(keyword_list=None):
     )
 
 
-def transcribe_audio(audio_bytes, mimetype=None, keywords=None):
-    """Returns {"transcript": str, "words": list[{"word","start","end"}]}.
+def transcribe_audio(audio_bytes, mimetype=None, keywords=None, model=None, language=None):
+    """Returns {"transcript": str, "words": list[{"word","start","end","confidence"}]}.
     `words` is [] whenever transcription fails/returns empty — callers that
-    only need the text can keep doing `result["transcript"]`."""
+    only need the text can keep doing `result["transcript"]`. `model`/
+    `language` override the env defaults (see _options)."""
     empty = {"transcript": "", "words": []}
     try:
         if not audio_bytes:
@@ -93,17 +104,17 @@ def transcribe_audio(audio_bytes, mimetype=None, keywords=None):
 
         keyword_list = keywords if keywords is not None else build_keywords()
         try:
-            response = client.listen.prerecorded.v("1").transcribe_file(payload, _options(keyword_list))
+            response = client.listen.prerecorded.v("1").transcribe_file(payload, _options(keyword_list, model, language))
         except Exception as boosted_error:
             if not keyword_list:
                 raise
             print(f"[STT Engine] Boosted transcription failed, retrying without keywords: {type(boosted_error).__name__}: {boosted_error}")
-            response = client.listen.prerecorded.v("1").transcribe_file(payload, _options())
+            response = client.listen.prerecorded.v("1").transcribe_file(payload, _options(model=model, language=language))
 
         alternative = _extract_best_alternative(response)
         if not alternative and keyword_list:
             print("[STT Engine] Boosted transcription returned empty text, retrying without keywords")
-            response = client.listen.prerecorded.v("1").transcribe_file(payload, _options())
+            response = client.listen.prerecorded.v("1").transcribe_file(payload, _options(model=model, language=language))
             alternative = _extract_best_alternative(response)
 
         if not alternative:

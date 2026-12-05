@@ -20,11 +20,13 @@ const AdminLoginPage = () => {
     try {
       // Admin login reuses the one existing auth endpoint — there is no
       // separate admin login API. Role is enforced server-side afterwards.
+      // Stored under adminToken/adminUser, never token/user: an admin
+      // session must stay a separate entity from any regular user session
+      // open in the same browser, even for the same account.
       const loginResponse = await api.post('/auth/login', { email, password });
       const { token, user } = loginResponse.data;
-      localStorage.setItem('token', token);
-      localStorage.setItem('user', JSON.stringify(user));
-      localStorage.setItem('prepPilot_token', token);
+      localStorage.setItem('adminToken', token);
+      localStorage.setItem('adminUser', JSON.stringify(user));
 
       await api.get('/admin/me');
       router.replace('/admin');
@@ -39,9 +41,8 @@ const AdminLoginPage = () => {
       if (err.response?.status === 403) {
         // Logged in successfully but not an admin — don't leave them signed
         // in to the admin area under a token nobody verified for this screen.
-        localStorage.removeItem('token');
-        localStorage.removeItem('user');
-        localStorage.removeItem('prepPilot_token');
+        localStorage.removeItem('adminToken');
+        localStorage.removeItem('adminUser');
       }
     } finally {
       setSubmitting(false);

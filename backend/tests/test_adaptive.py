@@ -14,6 +14,23 @@ from app.modules.question_gen import adaptive
 from app.modules.question_gen import service as generator
 
 
+# ---- removal of the on/off/shadow modes -------------------------------------
+
+
+class ModeRemovalTests(unittest.TestCase):
+    def test_no_mode_switch_remains_on_the_module(self):
+        for name in ("mode", "MODE_OFF", "MODE_SHADOW", "MODE_ON"):
+            self.assertFalse(hasattr(adaptive, name), f"adaptive.{name} should have been removed")
+
+    def test_legacy_question_without_adaptive_fields_displays_without_errors(self):
+        # A question stored before this feature existed has neither
+        # adaptiveTrace nor difficultyCheck — _question_payload must not raise.
+        legacy_question = {"_id": "q1", "questionText": "Old question?", "order": 1}
+        payload = interview_service._question_payload(legacy_question)
+        self.assertIsNone(payload["adaptiveNote"])
+        self.assertEqual(payload["questionText"], "Old question?")
+
+
 # ---- performance_band -------------------------------------------------------
 
 
@@ -103,15 +120,6 @@ class StartDifficultyTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
-    def test_mode_defaults_and_rejects_unknown(self):
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("ADAPTIVE_MODE", None)
-            self.assertEqual(adaptive.mode(), adaptive.MODE_OFF)
-        with mock.patch.dict(os.environ, {"ADAPTIVE_MODE": "bogus"}):
-            self.assertEqual(adaptive.mode(), adaptive.MODE_OFF)
-        with mock.patch.dict(os.environ, {"ADAPTIVE_MODE": "ON"}):
-            self.assertEqual(adaptive.mode(), adaptive.MODE_ON)
-
     def test_invalid_numeric_env_falls_back_to_default(self):
         with mock.patch.dict(os.environ, {"ADAPTIVE_LOW": "not-a-number"}):
             self.assertEqual(adaptive.low_threshold(), 50)
@@ -151,7 +159,7 @@ class PollPendingScoreTests(unittest.TestCase):
         self.assertIsNone(result)
 
 
-# ---- _adaptive_plan: mode off / shadow / on, edge cases ---------------------
+# ---- _adaptive_plan: always on, trace content, fail-open -------------------
 
 
 def answer(score, status, answer_text="An answer.", answer_id="a1"):
@@ -163,74 +171,139 @@ class AdaptivePlanTests(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {}, clear=False)
         patcher.start()
         self.addCleanup(patcher.stop)
-        for key in ("ADAPTIVE_MODE", "ADAPTIVE_LOW", "ADAPTIVE_HIGH", "ADAPTIVE_WINDOW", "ADAPTIVE_WAIT_SECONDS"):
+        for key in ("ADAPTIVE_LOW", "ADAPTIVE_HIGH", "ADAPTIVE_WINDOW", "ADAPTIVE_WAIT_SECONDS"):
             os.environ.pop(key, None)
 
-    def test_mode_off_returns_nothing_and_never_touches_the_db(self):
-        with mock.patch.object(interview_service, "_answers_in_order") as answers_mock:
-            result = interview_service._adaptive_plan({"_id": "s1"}, [])
-        self.assertEqual(result, (None, None, None))
-        answers_mock.assert_not_called()
+    def test_always_runs_no_switch_to_disable_it(self):
+        # There is no mode/env var that skips this — it always touches the DB.
+        with mock.patch.object(interview_service, "_answers_in_order", return_value=[]) as answers_mock:
+            _context, band, trace = interview_service._adaptive_plan({"_id": "s1"}, [])
+        answers_mock.assert_called_once()
+        self.assertEqual(band, adaptive.MID)  # default start difficulty
+        self.assertTrue(trace["applied"])
 
     def test_first_question_uses_start_difficulty(self):
-        os.environ["ADAPTIVE_MODE"] = "on"
         with mock.patch.object(interview_service, "_answers_in_order", return_value=[]):
-            context, band, shadow_band = interview_service._adaptive_plan({"_id": "s1", "startDifficulty": "hard"}, [])
+            context, band, trace = interview_service._adaptive_plan({"_id": "s1", "startDifficulty": "hard"}, [])
         self.assertEqual(band, adaptive.HIGH)
-        self.assertIsNone(shadow_band)
         self.assertIn("strong", context)
+        self.assertTrue(trace["is_first_question"])
+        self.assertEqual(trace["start_difficulty"], "hard")
+        self.assertIsNone(trace["average"])
+
+    def test_default_start_difficulty_is_medium(self):
+        with mock.patch.object(interview_service, "_answers_in_order", return_value=[]):
+            _context, band, trace = interview_service._adaptive_plan({"_id": "s1"}, [])
+        self.assertEqual(band, adaptive.MID)
+        self.assertEqual(trace["start_difficulty"], adaptive.DEFAULT_START_DIFFICULTY)
 
     def test_excludes_skipped_failed_and_pending(self):
-        os.environ["ADAPTIVE_MODE"] = "on"
         answers = [answer(90, "ok"), answer(None, "skipped"), answer(None, "failed")]
         with mock.patch.object(interview_service, "_answers_in_order", return_value=answers):
-            _context, band, _shadow = interview_service._adaptive_plan({"_id": "s1"}, ["Q1", "Q2", "Q3"])
+            _context, band, trace = interview_service._adaptive_plan({"_id": "s1"}, ["Q1", "Q2", "Q3"])
         # Only the one "ok" score (90) counts -> HIGH, regardless of the skipped/failed rows after it.
         self.assertEqual(band, adaptive.HIGH)
+        self.assertEqual(trace["scores_considered"], [90])
+        self.assertEqual(trace["skipped_unevaluated"], 2)
+        self.assertEqual(trace["average"], 90.0)
 
-    def test_on_mode_builds_context_and_stores_band_only(self):
-        os.environ["ADAPTIVE_MODE"] = "on"
-        answers = [answer(30, "ok")]
-        with mock.patch.object(interview_service, "_answers_in_order", return_value=answers):
-            context, band, shadow_band = interview_service._adaptive_plan({"_id": "s1"}, ["Q1"])
-        self.assertEqual(band, adaptive.LOW)
-        self.assertIsNone(shadow_band)
-        self.assertIn("struggling", context)
-        self.assertIn("Q1", context)
-
-    def test_shadow_mode_computes_band_but_returns_no_prompt_context(self):
-        os.environ["ADAPTIVE_MODE"] = "shadow"
-        answers = [answer(90, "ok")]
-        with mock.patch.object(interview_service, "_answers_in_order", return_value=answers):
-            context, band, shadow_band = interview_service._adaptive_plan({"_id": "s1"}, ["Q1"])
-        self.assertIsNone(context)
-        self.assertIsNone(band)
-        self.assertEqual(shadow_band, adaptive.HIGH)
+    def test_builds_context_for_every_band_low_mid_high(self):
+        for score, expected_band, phrase in ((30, adaptive.LOW, "struggling"), (60, adaptive.MID, "doing fine"), (90, adaptive.HIGH, "strong")):
+            with self.subTest(score=score):
+                answers = [answer(score, "ok")]
+                with mock.patch.object(interview_service, "_answers_in_order", return_value=answers):
+                    context, band, trace = interview_service._adaptive_plan({"_id": "s1"}, ["Q1"])
+                self.assertEqual(band, expected_band)
+                self.assertIn(phrase, context)
+                self.assertIn("Q1", context)
+                self.assertEqual(trace["instruction"], context)
+                self.assertFalse(trace["is_first_question"])
 
     def test_pending_latest_answer_waits_then_counts_if_resolved(self):
-        os.environ["ADAPTIVE_MODE"] = "on"
         answers = [answer(80, "ok"), answer(None, "pending", answer_id="a2")]
         with mock.patch.object(interview_service, "_answers_in_order", return_value=answers), \
              mock.patch.object(interview_service, "_poll_pending_score", return_value=20) as poll_mock:
-            _context, band, _shadow = interview_service._adaptive_plan({"_id": "s1"}, ["Q1", "Q2"])
+            _context, band, trace = interview_service._adaptive_plan({"_id": "s1"}, ["Q1", "Q2"])
         poll_mock.assert_called_once()
         # window defaults to 2: (80 + 20) / 2 = 50 -> MID
         self.assertEqual(band, adaptive.MID)
+        self.assertFalse(trace["wait_timed_out"])
 
     def test_pending_latest_answer_excluded_if_never_resolved(self):
-        os.environ["ADAPTIVE_MODE"] = "on"
         answers = [answer(80, "ok"), answer(None, "pending", answer_id="a2")]
         with mock.patch.object(interview_service, "_answers_in_order", return_value=answers), \
              mock.patch.object(interview_service, "_poll_pending_score", return_value=None):
-            _context, band, _shadow = interview_service._adaptive_plan({"_id": "s1"}, ["Q1", "Q2"])
+            _context, band, trace = interview_service._adaptive_plan({"_id": "s1"}, ["Q1", "Q2"])
         # Only the 80 counts -> HIGH.
         self.assertEqual(band, adaptive.HIGH)
+        self.assertTrue(trace["wait_timed_out"])
 
     def test_exception_falls_back_to_unmodified_prompt(self):
-        os.environ["ADAPTIVE_MODE"] = "on"
         with mock.patch.object(interview_service, "_answers_in_order", side_effect=RuntimeError("db down")):
-            result = interview_service._adaptive_plan({"_id": "s1"}, [])
-        self.assertEqual(result, (None, None, None))
+            context, band, trace = interview_service._adaptive_plan({"_id": "s1"}, [])
+        self.assertIsNone(context)
+        self.assertIsNone(band)
+        self.assertFalse(trace["applied"])
+        self.assertIn("RuntimeError", trace["reason"])
+
+
+# ---- wording(): the exact on-screen/report line, from the stored trace -----
+
+
+class WordingTests(unittest.TestCase):
+    def _trace(self, **overrides):
+        base = dict(
+            scores_considered=[], skipped_unevaluated=0, average=None, band=adaptive.MID, instruction="x",
+            wait_timed_out=False, applied=True, reason=None, is_first_question=False, start_difficulty="medium",
+        )
+        base.update(overrides)
+        return base
+
+    def test_none_trace_is_none(self):
+        self.assertIsNone(adaptive.wording(None, None))
+
+    def test_first_question(self):
+        text = adaptive.wording(self._trace(is_first_question=True, start_difficulty="hard"), None)
+        self.assertEqual(text, "Starting difficulty: Hard (your choice).")
+
+    def test_default_first_question_is_medium(self):
+        text = adaptive.wording(self._trace(is_first_question=True, start_difficulty="medium"), None)
+        self.assertEqual(text, "Starting difficulty: Medium (your choice).")
+
+    def test_not_applied_or_no_score_yet(self):
+        self.assertEqual(adaptive.wording(self._trace(applied=False), None), "Adaptive difficulty: same level (no score yet).")
+        self.assertEqual(adaptive.wording(self._trace(applied=True, average=None), None), "Adaptive difficulty: same level (no score yet).")
+
+    def test_low_band_passed(self):
+        trace = self._trace(band=adaptive.LOW, average=38)
+        text = adaptive.wording(trace, {"status": "passed"})
+        self.assertEqual(text, "Adaptive difficulty: simpler question, because your last answers averaged 38%. Difficulty check: passed.")
+
+    def test_high_band_passed(self):
+        trace = self._trace(band=adaptive.HIGH, average=88)
+        text = adaptive.wording(trace, {"status": "passed"})
+        self.assertEqual(text, "Adaptive difficulty: harder question, because your last answers averaged 88%. Difficulty check: passed (scenario question).")
+
+    def test_mid_band_never_mentions_difficulty_check(self):
+        trace = self._trace(band=adaptive.MID, average=62)
+        text = adaptive.wording(trace, {"status": "not_checked"})
+        self.assertEqual(text, "Adaptive difficulty: same level, because your last answers averaged 62%.")
+        self.assertNotIn("Difficulty check", text)
+
+    def test_passed_after_retry(self):
+        trace = self._trace(band=adaptive.HIGH, average=88)
+        text = adaptive.wording(trace, {"status": "passed_after_retry", "retries": 1})
+        self.assertTrue(text.endswith("Difficulty check: passed after 1 retry."))
+
+    def test_mismatch_accepted(self):
+        trace = self._trace(band=adaptive.LOW, average=38)
+        text = adaptive.wording(trace, {"status": "mismatch_accepted"})
+        self.assertTrue(text.endswith("Difficulty check: not met, relevance was prioritised."))
+
+    def test_unavailable_has_no_suffix(self):
+        trace = self._trace(band=adaptive.HIGH, average=88)
+        text = adaptive.wording(trace, {"status": "unavailable"})
+        self.assertEqual(text, "Adaptive difficulty: harder question, because your last answers averaged 88%.")
 
 
 # ---- prompt integration (question_gen/service.py) ---------------------------

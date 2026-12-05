@@ -61,7 +61,6 @@ JOB_ROLES = [
     "Product Manager",
     "Project Manager",
     "HR Interview",
-    "Fresh Graduate",
 ]
 
 
@@ -395,11 +394,17 @@ def synthesize_speech(text: str) -> str:
     return _text_to_speech(text)
 
 
-def generate_checked_question(job_role, job_description, previous_questions, resume_summary="", job_keywords="", session_id=None, question_index=None, adaptive_context=None):
+def generate_checked_question(
+    job_role, job_description, previous_questions, resume_summary="", job_keywords="", session_id=None,
+    question_index=None, adaptive_context=None, requested_band=None, trace_out=None,
+):
     """Next interview question, checked by the question judge; see judge.py."""
     from . import judge  # judge imports this module
 
-    return judge.generate_checked_question(job_role, job_description, previous_questions, resume_summary, job_keywords, session_id, question_index, adaptive_context)
+    return judge.generate_checked_question(
+        job_role, job_description, previous_questions, resume_summary, job_keywords, session_id, question_index,
+        adaptive_context, requested_band=requested_band, trace_out=trace_out,
+    )
 
 
 def evaluate_answer(job_role, question, answer_text, job_description="", resume_summary="", difficulty=None, log_context=None):

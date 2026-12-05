@@ -51,15 +51,22 @@ def _extract_transcript(result):
 
 
 def _extract_live_words(result):
-    """Same {word, start, end} shape stt_engine extracts from the batch API,
-    pulled from Deepgram's live streaming result instead."""
+    """Same {word, start, end, confidence} shape stt_engine extracts from the
+    batch API, pulled from Deepgram's live streaming result instead.
+    `confidence` is carried through for the frontend to flag low-confidence
+    words later — nothing here consumes it yet, scoring is unaffected."""
     try:
         alternatives = result.channel.alternatives if result.channel else []
         if not alternatives:
             return []
         words = getattr(alternatives[0], "words", None) or []
         return [
-            {"word": getattr(w, "punctuated_word", None) or getattr(w, "word", ""), "start": getattr(w, "start", None), "end": getattr(w, "end", None)}
+            {
+                "word": getattr(w, "punctuated_word", None) or getattr(w, "word", ""),
+                "start": getattr(w, "start", None),
+                "end": getattr(w, "end", None),
+                "confidence": getattr(w, "confidence", None),
+            }
             for w in words
             if getattr(w, "start", None) is not None and getattr(w, "end", None) is not None
         ]
@@ -69,6 +76,77 @@ def _extract_live_words(result):
 
 def _ready_payload(sample_rate):
     return {"type": "ready", "encoding": "linear16", "sampleRate": sample_rate}
+
+
+def drain_while_live(pending_queue, stop_event, send_fn, poll_s=0.2):
+    """Keeps pulling from `pending_queue` and calling `send_fn(payload)`
+    until both stop_event is set AND the queue is empty — not just until
+    stop_event flips. connection.finish() (see the route's `finally` block)
+    dispatches Deepgram's trailing final transcript via on_transcript
+    *while this is still running*; exiting the instant stop_event flips
+    (the old behaviour) could abandon that item in the queue, silently
+    dropping the last words of an answer. Returns (sent_count, stopped_on_error).
+    """
+    sent = 0
+    stopped_on_error = False
+    while not (stop_event.is_set() and pending_queue.empty()):
+        try:
+            payload = pending_queue.get(timeout=poll_s)
+        except queue.Empty:
+            continue
+        try:
+            send_fn(payload)
+            sent += 1
+        except Exception:
+            stop_event.set()
+            stopped_on_error = True
+            break
+    return sent, stopped_on_error
+
+
+class FinalizeCoordinator:
+    """Bridges the synchronous, cross-thread Deepgram on_transcript callback
+    with an async wait for "the trailing final has arrived" — so stopping an
+    answer doesn't read the live transcript before Deepgram's last word for
+    it has actually landed, without blocking forever if it never does (e.g.
+    Deepgram never acks the Finalize request, or the connection drops).
+
+    begin() right before asking Deepgram to finalize; observe() from
+    on_transcript for every result (final or not); wait() (off the event
+    loop, via asyncio.to_thread) blocks up to timeout_s for the first final
+    observed after begin(), returning True if one arrived, False on timeout.
+    """
+
+    def __init__(self):
+        self._event = threading.Event()
+        self._pending = threading.Event()
+
+    def begin(self):
+        self._event.clear()
+        self._pending.set()
+
+    def observe(self, is_final, speech_final):
+        if self._pending.is_set() and (is_final or speech_final):
+            self._pending.clear()
+            self._event.set()
+
+    def wait(self, timeout_s):
+        got_it = self._event.wait(timeout_s)
+        self._pending.clear()
+        return got_it
+
+
+# Deepgram's own CloseStream teardown (connection.finish(), below) also
+# finalizes trailing audio, but only as part of a slower full-connection
+# close — the Finalize round trip above is the fast, bounded path for the
+# common case. This is the budget for that fast path specifically, kept a
+# little under the frontend's own hard cap (FINALIZE_WAIT_MS) so a slow
+# Deepgram response still lets the frontend's cap, not this one, be what's
+# hit in the worst case. The frontend only sends `finalize` at all when it
+# knows there's genuinely unflushed interim text, so this is rarely even
+# invoked — kept short regardless, since Deepgram's response to a Finalize
+# it can actually act on typically lands well under 200ms.
+FINALIZE_WAIT_BUDGET_S = 0.35
 
 
 @router.websocket("/api/interview/live-transcript")
@@ -107,18 +185,12 @@ async def live_transcript_socket(websocket: WebSocket):
         """
         outbound.put(payload)
 
+    def _send_sync(payload):
+        future = asyncio.run_coroutine_threadsafe(websocket.send_json(payload), loop)
+        future.result(timeout=5)
+
     def outbound_sender():
-        while not stop_event.is_set():
-            try:
-                payload = outbound.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            try:
-                future = asyncio.run_coroutine_threadsafe(websocket.send_json(payload), loop)
-                future.result(timeout=5)
-            except Exception:
-                stop_event.set()
-                break
+        drain_while_live(outbound, stop_event, _send_sync)
 
     sender_thread = threading.Thread(target=outbound_sender, daemon=True)
     sender_thread.start()
@@ -136,7 +208,17 @@ async def live_transcript_socket(websocket: WebSocket):
         ),
     )
     live_sample_rate = 16000
-    endpointing_ms = 200
+    # Lower than Deepgram's/our own earlier default of 200 — the lower this
+    # is, the sooner a phrase commits to a stable "final" (and stops being
+    # revisable interim text) once you pause, even briefly, between clauses.
+    # 200 wasn't low enough for continuous speech with only short pauses to
+    # ever lock in, so the interim span (and visible revisions within it)
+    # could stay open far longer than intended.
+    try:
+        endpointing_ms = int(os.getenv("DEEPGRAM_ENDPOINTING_MS", "100"))
+    except (TypeError, ValueError):
+        endpointing_ms = 100
+    finalize_coordinator = FinalizeCoordinator()
 
     # Track 1 (pace/pause/filler/tone nudges) only runs — and only ever emits
     # to the client — in tutor mode. Mock mode skips it entirely rather than
@@ -170,6 +252,10 @@ async def live_transcript_socket(websocket: WebSocket):
         transcript = _extract_transcript(result)
         is_final = bool(getattr(result, "is_final", False))
         speech_final = bool(getattr(result, "speech_final", False))
+        # Must run even for an empty/no-speech result — a pending finalize
+        # request should still complete on trailing silence, not hang the
+        # caller's wait() until its own timeout every time.
+        finalize_coordinator.observe(is_final, speech_final)
         if not transcript:
             return
         send_from_any_thread(
@@ -208,8 +294,17 @@ async def live_transcript_socket(websocket: WebSocket):
         return live_connection
 
     def make_options():
+        model = os.getenv("DEEPGRAM_LIVE_MODEL", "nova-2")
+        # Deepgram's nova-3 doesn't support the legacy `keywords` boost param
+        # at all (it needs `keyterm` instead, which this SDK version's
+        # LiveOptions has no field for) — sending `keywords` with nova-3
+        # makes Deepgram reject the whole WebSocket handshake with HTTP 400,
+        # silently killing live transcription entirely (falls back to slow
+        # periodic re-transcription). Drop the boost there rather than break
+        # the connection; add keyterm support if nova-3 boosting is needed.
+        supports_keywords = not model.startswith("nova-3")
         return LiveOptions(
-            model=os.getenv("DEEPGRAM_LIVE_MODEL", "nova-2"),
+            model=model,
             language=os.getenv("DEEPGRAM_LANGUAGE", "en-US"),
             encoding="linear16",
             sample_rate=live_sample_rate,
@@ -219,7 +314,7 @@ async def live_transcript_socket(websocket: WebSocket):
             interim_results=True,
             endpointing=str(endpointing_ms),
             vad_events=True,
-            keywords=keyword_list or None,
+            keywords=(keyword_list or None) if supports_keywords else None,
             # Without this, Deepgram strips disfluencies ("um", "uh", ...)
             # out of the transcript entirely before we ever see them — the
             # filler-word nudge in live_tracker.py was matching against
@@ -264,8 +359,24 @@ async def live_transcript_socket(websocket: WebSocket):
                     payload = json.loads(text)
                 except json.JSONDecodeError:
                     continue
-                if payload.get("type") in {"CloseStream", "stop"}:
+                msg_type = payload.get("type")
+                if msg_type in {"CloseStream", "stop"}:
                     break
+                if msg_type == "finalize":
+                    # Fast, bounded path for "flush the trailing words before
+                    # I read the transcript" — asks Deepgram to finalize
+                    # whatever audio it has buffered right now, without
+                    # tearing down the connection (that's CloseStream,
+                    # below, and is slower). Blocks this loop for up to
+                    # FINALIZE_WAIT_BUDGET_S, which is fine: the frontend has
+                    # already stopped sending audio by the time it asks for this.
+                    finalize_coordinator.begin()
+                    try:
+                        await asyncio.to_thread(connection.send, json.dumps({"type": "Finalize"}))
+                    except Exception as exc:
+                        logger.error("Failed to forward Finalize to Deepgram: %s", exc)
+                    got_final = await asyncio.to_thread(finalize_coordinator.wait, FINALIZE_WAIT_BUDGET_S)
+                    send_from_any_thread({"type": "finalized", "timedOut": not got_final})
                 continue
 
             data = message.get("bytes")
@@ -289,7 +400,6 @@ async def live_transcript_socket(websocket: WebSocket):
                     send_from_any_thread({"type": "error", "message": error_message})
                     break
     finally:
-        stop_event.set()
         # Flush whatever PCM was captured *before* the slow Deepgram
         # teardown below — the client (frontend or a test script) closes
         # its side of the WebSocket and immediately POSTs the answer, and
@@ -305,6 +415,15 @@ async def live_transcript_socket(websocket: WebSocket):
             await asyncio.to_thread(connection.finish)
         except Exception:
             pass
+        # Only now: connection.finish() sends Deepgram its own CloseStream
+        # and blocks until Deepgram's trailing results (if any weren't
+        # already flushed by a `finalize` request above) have been
+        # dispatched via on_transcript — which queues them into `outbound`.
+        # Setting stop_event any earlier than this risked the sender thread
+        # exiting before those were ever queued; its loop condition (above)
+        # additionally keeps it alive until the queue is actually empty, so
+        # whatever got queued during finish() above still goes out.
+        stop_event.set()
         logger.info("Live transcript socket closed.")
         # Off the event loop: a blocking join here froze every other request
         # (including the answer submit that follows this close) for up to 1 s.

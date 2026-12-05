@@ -4,6 +4,7 @@ import os
 import time
 from datetime import timezone
 
+from ...shared import debug_audio
 from ...shared import scoring
 from ...shared import scoring_constants as K
 from ...shared.errors import BadRequestError, NotFoundError, ServiceUnavailableError, SpeechServiceError, UnprocessableEntityError
@@ -22,7 +23,15 @@ def _context_label(job_description="", resume_summary=""):
 
 
 def _question_payload(question):
-    return {"questionId": str(question["_id"]), "questionText": question.get("questionText"), "order": question.get("order")}
+    return {
+        "questionId": str(question["_id"]),
+        "questionText": question.get("questionText"),
+        "order": question.get("order"),
+        # Pre-rendered by adaptive.wording() from the stored trace — never
+        # recomputed here or in the frontend. None for a question stored
+        # before this field existed.
+        "adaptiveNote": adaptive.wording(question.get("adaptiveTrace"), question.get("difficultyCheck")),
+    }
 
 
 def _voice_keywords_for_session(session):
@@ -78,16 +87,16 @@ def _poll_pending_score(answer_id, wait_s):
 
 
 def _adaptive_plan(session, previous_question_texts):
-    """(adaptive_context, band_to_store, band_shadow_to_store) for the next
-    question. Fail-open: mode "off" or any exception here returns
-    (None, None, None), which leaves generation exactly as it was before
-    adaptive difficulty existed — see question_gen/adaptive.py."""
-    current_mode = adaptive.mode()
-    if current_mode == adaptive.MODE_OFF:
-        return None, None, None
-
+    """(adaptive_context, band, trace) for the next question. Always runs —
+    there is no on/off/shadow switch. Fail-open: any exception here returns
+    (None, None, trace) with trace["applied"]=False and a reason, which
+    leaves generation exactly as it was before adaptive difficulty existed
+    — see question_gen/adaptive.py."""
+    is_first_question = not previous_question_texts
+    start_difficulty = session.get("startDifficulty") or adaptive.DEFAULT_START_DIFFICULTY
     try:
         answers = _answers_in_order(session["_id"])
+        wait_timed_out = False
         if answers:
             last = answers[-1]
             if (last.get("evaluation") or {}).get("status") == "pending":
@@ -97,23 +106,45 @@ def _adaptive_plan(session, previous_question_texts):
                 if resolved_score is not None:
                     last = {**last, "score": resolved_score, "evaluation": {**(last.get("evaluation") or {}), "status": "ok"}}
                     answers = answers[:-1] + [last]
+                else:
+                    wait_timed_out = True
 
-        scores = [answer.get("score") for answer in answers if (answer.get("evaluation") or {}).get("status") == "ok"]
-        band = adaptive.performance_band(scores, low=adaptive.low_threshold(), high=adaptive.high_threshold(), window=adaptive.window_size())
+        valid_scores = [answer.get("score") for answer in answers if (answer.get("evaluation") or {}).get("status") == "ok"]
+        skipped_unevaluated = len(answers) - len(valid_scores)
+        window = adaptive.window_size()
+        considered = valid_scores[-window:]
+        average = sum(considered) / len(considered) if considered else None
+
+        band = adaptive.performance_band(valid_scores, low=adaptive.low_threshold(), high=adaptive.high_threshold(), window=window)
         if band is None:
-            band = adaptive.start_difficulty_band(session.get("startDifficulty"))
+            band = adaptive.start_difficulty_band(start_difficulty)
 
         last_answer_text = answers[-1].get("answerText") if answers else None
         last_question_text = previous_question_texts[-1] if previous_question_texts else None
         context = adaptive.build_adaptive_context(band, last_question=last_question_text, last_answer_summary=last_answer_text)
 
-        if current_mode == adaptive.MODE_SHADOW:
-            print(f"[Interview Service] Adaptive (shadow) band={band} session={session['_id']}")
-            return None, None, band
-        return context, band, None
+        trace = {
+            "scores_considered": considered,
+            "skipped_unevaluated": skipped_unevaluated,
+            "average": round(average, 1) if average is not None else None,
+            "band": band,
+            "instruction": context,
+            "wait_timed_out": wait_timed_out,
+            "applied": True,
+            "reason": None,
+            "is_first_question": is_first_question,
+            "start_difficulty": start_difficulty,
+        }
+        return context, band, trace
     except Exception as error:
         print(f"[Interview Service] Adaptive planning failed, using unmodified prompt: {type(error).__name__}: {error}")
-        return None, None, None
+        trace = {
+            "scores_considered": [], "skipped_unevaluated": None, "average": None, "band": None,
+            "instruction": None, "wait_timed_out": False, "applied": False,
+            "reason": f"{type(error).__name__}: {error}", "is_first_question": is_first_question,
+            "start_difficulty": start_difficulty,
+        }
+        return None, None, trace
 
 
 def _ensure_questions(session, minimum=1):
@@ -143,9 +174,11 @@ def _ensure_questions(session, minimum=1):
             # Computed once per question, from answers already in the DB —
             # no extra LLM call, and bounded by adaptive.wait_seconds() at
             # worst (see question_gen/adaptive.py).
-            adaptive_context, adaptive_band, adaptive_band_shadow = _adaptive_plan(session, previous)
-            # Judged against role / JD / resume before it is stored (see
+            adaptive_context, adaptive_band, adaptive_trace = _adaptive_plan(session, previous)
+            # Judged against role / JD / resume, and (for a low/high band)
+            # against the requested difficulty too, before it is stored (see
             # question_gen/judge.py); always returns a question.
+            trace_out = {}
             generated = question_gen_service.generate_checked_question(
                 session.get("jobRole", "General"),
                 session.get("jobDescription", ""),
@@ -155,19 +188,22 @@ def _ensure_questions(session, minimum=1):
                 session_id=session["_id"],
                 question_index=len(previous) + 1,
                 adaptive_context=adaptive_context,
+                requested_band=adaptive_band,
+                trace_out=trace_out,
             )
             if generated in previous:
                 print("[Interview Service] Duplicate question skipped, retrying...")
                 break
             QuestionRepository.create_many(session["_id"], [generated])
             questions = _persist_session_questions(session["_id"])
-            if adaptive_band is not None or adaptive_band_shadow is not None:
-                QuestionRepository.update_by_id(
-                    questions[-1]["_id"],
-                    {"adaptiveBand": adaptive_band, "adaptiveBandShadow": adaptive_band_shadow},
-                )
-                questions[-1]["adaptiveBand"] = adaptive_band
-                questions[-1]["adaptiveBandShadow"] = adaptive_band_shadow
+            difficulty_check = trace_out.get("difficulty_check")
+            QuestionRepository.update_by_id(
+                questions[-1]["_id"],
+                {"adaptiveBand": adaptive_band, "adaptiveTrace": adaptive_trace, "difficultyCheck": difficulty_check},
+            )
+            questions[-1]["adaptiveBand"] = adaptive_band
+            questions[-1]["adaptiveTrace"] = adaptive_trace
+            questions[-1]["difficultyCheck"] = difficulty_check
     except Exception as error:
         print(f"[Interview Service] Question generation error: {type(error).__name__}: {error}")
     return questions
@@ -321,7 +357,10 @@ def _measure_answer(answer_text, words, pcm, timing, stt_failed, vision=None):
         vision_events=(vision or {}).get("events"),
         flags=["stt_failure"] if stt_failed else [],
     )
-    return inputs, {**metrics, **(audio or {}), "latency_s": latency_s}
+    # Raw per-word data (with Deepgram's confidence) alongside the aggregate
+    # metrics above — not consumed by scoring, kept so the frontend can
+    # later flag low-confidence words in the transcript.
+    return inputs, {**metrics, **(audio or {}), "latency_s": latency_s, "words": words}
 
 
 def _debug_log_scores(scores):
@@ -409,6 +448,8 @@ def _refresh_session_scores(session_id):
                 "communicationScore": summary["communication"],
                 "answerQuality": summary["content"],
                 "overallScore": summary["overall"],
+                "answersCounted": summary["answers_counted"],
+                "gatedAnswers": summary["gated_answers"],
                 "confidenceVariation": summary["confidence_variation"],
                 "speechPace": summary["wpm"],
                 "fillerWordCount": sum((answer.get("metrics") or {}).get("filler_count") or 0 for answer in answers),
@@ -756,6 +797,21 @@ def process_recorded_answer(answer_id, audio_bytes, audio_mimetype, pcm):
     except Exception as error:
         print(f"[Interview Service] Background transcription failed: {type(error).__name__}: {error}")
 
+    debug_audio.save_answer_audio(
+        session["_id"],
+        answer["_id"],
+        audio_bytes=audio_bytes,
+        audio_mimetype=audio_mimetype,
+        pcm_bytes=pcm,
+        meta={
+            "questionId": str(answer.get("questionId")),
+            "liveTranscript": answer.get("answerText"),
+            "batchTranscript": audio_transcript,
+            "deepgramModel": os.getenv("DEEPGRAM_STT_MODEL", "nova-2"),
+            "deepgramLanguage": os.getenv("DEEPGRAM_LANGUAGE", "en-US"),
+        },
+    )
+
     # The full recording is the source of truth; the live transcript stays
     # only when batch STT heard nothing.
     answer_text = audio_transcript or answer.get("answerText", "")
@@ -827,6 +883,7 @@ def get_summary(user, session_id):
             # Per-answer LLM evaluation for the end-of-session feedback card.
             "evaluation": answers_by_question.get(str(question["_id"]), {}).get("evaluation") or {},
             "adaptiveBand": question.get("adaptiveBand"),
+            "adaptiveNote": adaptive.wording(question.get("adaptiveTrace"), question.get("difficultyCheck")),
         }
         for question in questions
         if str(question["_id"]) in answers_by_question
@@ -837,6 +894,8 @@ def get_summary(user, session_id):
         "createdAt": iso_date(session.get("createdAt")),
         "duration": session.get("duration", 0),
         "overallScore": scoring.session_score(session, "overallScore"),
+        "answersCounted": session.get("answersCounted"),
+        "gatedAnswers": session.get("gatedAnswers"),
         "scores": _session_scores(session),
         "scoresProvisional": session.get("scoresProvisional", False),
         "evaluationPending": _evaluation_pending(session["_id"]),
@@ -856,12 +915,16 @@ def get_summary(user, session_id):
         ),
         # First evaluation-derived recommendation; null with too little data.
         "feedbackMessage": next(iter((session.get("sessionFeedback") or {}).get("recommendations") or []), None),
+        # Evaluation-derived weak points (no extra LLM call); empty with
+        # feedbackEnoughData = false when fewer than 2 answers were evaluated.
+        "weaknesses": (session.get("sessionFeedback") or {}).get("weaknesses", []),
+        "feedbackEnoughData": (session.get("sessionFeedback") or {}).get("enough_data", False),
     }
 
 
 REPORT_METRIC_KEYS = (
     "word_count", "wpm", "wpm_source", "filler_count", "filler_rate", "hedge_count", "hedge_rate",
-    "long_pause_count", "pause_rate", "latency_s", "voiced_s", "pitch_st", "energy_cv", "loudness_dbfs", "tone",
+    "long_pause_count", "pause_rate", "latency_s", "voiced_s", "pitch_st", "energy_cv", "loudness_dbfs", "tone", "words",
 )
 
 
@@ -884,12 +947,13 @@ def _answer_breakdown(question, answer):
         "feedbackNote": None if legacy else answer.get("feedbackNote"),
         "answered": True,
         "evaluation": answer.get("evaluation") or {},
-        "scoring": {key: scoring_doc.get(key) for key in ("components", "coverage", "flags", "provisional")},
+        "scoring": {key: scoring_doc.get(key) for key in ("components", "coverage", "flags", "provisional", "contentEvaluated", "inputs_used", "overall_gated", "gate_reason")},
         "metrics": {key: metrics.get(key) for key in REPORT_METRIC_KEYS},
         "vision": _answer_vision_view(answer.get("vision")),
         # Adaptive-difficulty band this question was generated for; null when
-        # the feature was off or the question predates it (see question_gen/adaptive.py).
+        # the question predates the feature (see question_gen/adaptive.py).
         "adaptiveBand": question.get("adaptiveBand"),
+        "adaptiveNote": adaptive.wording(question.get("adaptiveTrace"), question.get("difficultyCheck")),
     }
 
 
@@ -944,6 +1008,7 @@ def get_report(user, session_id):
                     "scoring": {},
                     "metrics": {},
                     "adaptiveBand": question.get("adaptiveBand"),
+                    "adaptiveNote": adaptive.wording(question.get("adaptiveTrace"), question.get("difficultyCheck")),
                 }
             )
 
@@ -956,6 +1021,8 @@ def get_report(user, session_id):
             "duration": session.get("duration", 0),
         },
         "overallScore": scoring.session_score(session, "overallScore"),
+        "answersCounted": session.get("answersCounted"),
+        "gatedAnswers": session.get("gatedAnswers"),
         "scores": _session_scores(session),
         "scoresProvisional": session.get("scoresProvisional", False),
         # The frontend auto-refreshes while this is true.

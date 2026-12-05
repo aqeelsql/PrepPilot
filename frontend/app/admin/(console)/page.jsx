@@ -166,7 +166,7 @@ const AdminOverviewPage = () => {
                 <XAxis dataKey="status" stroke={AXIS} fontSize={11} />
                 <YAxis stroke={AXIS} fontSize={11} allowDecimals={false} />
                 <Tooltip contentStyle={TOOLTIP_STYLE} />
-                <Bar dataKey="count" fill={NEUTRAL} radius={[4, 4, 0, 0]} />
+                <Bar dataKey="count" fill={ACCENT} radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>

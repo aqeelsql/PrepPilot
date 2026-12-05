@@ -10,6 +10,11 @@ export const WASM_ASSET_PATH = '/models/wasm';
 // 150ms ~= 6.7fps. Coaching feedback, not video analysis — no benefit to
 // sampling faster, and it burns CPU/battery for nothing.
 export const SAMPLE_INTERVAL_MS = 150;
+// Consecutive detectForVideo() failures (GPU delegate unavailable/context
+// lost on some hardware) before falling back to the CPU delegate once.
+// 5 * 150ms = 0.75s — short enough to recover early in the session, long
+// enough that a single transient hiccup doesn't trigger a reload.
+export const GPU_FAILURE_CPU_FALLBACK_AFTER = 5;
 
 // ---- blendshape thresholds (raw MediaPipe blendshape scores, 0..1) ----
 export const EYE_BLINK_THRESHOLD = 0.5;

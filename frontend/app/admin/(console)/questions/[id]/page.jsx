@@ -60,6 +60,59 @@ const AdminQuestionDetailPage = () => {
       </div>
 
       <section className="admin-card">
+        <h2>Adaptive difficulty</h2>
+        {!question.adaptiveTrace ? (
+          <div className="admin-empty-state">This question predates adaptive difficulty, or planning it failed open — no trace was stored.</div>
+        ) : (
+          <>
+            {question.adaptiveNote && <p>{question.adaptiveNote}</p>}
+            <table className="admin-table">
+              <tbody>
+                <tr><td>Band</td><td>{question.adaptiveBand ?? '—'}</td></tr>
+                <tr><td>Applied</td><td>{question.adaptiveTrace.applied ? 'Yes' : `No${question.adaptiveTrace.reason ? ` (${question.adaptiveTrace.reason})` : ''}`}</td></tr>
+                <tr><td>Scores considered</td><td>{question.adaptiveTrace.scores_considered?.length ? question.adaptiveTrace.scores_considered.join(', ') : '—'}</td></tr>
+                <tr><td>Average</td><td>{question.adaptiveTrace.average ?? '—'}</td></tr>
+                <tr><td>Skipped (unevaluated)</td><td>{question.adaptiveTrace.skipped_unevaluated ?? '—'}</td></tr>
+                <tr><td>Evaluation wait timed out</td><td>{question.adaptiveTrace.wait_timed_out ? 'Yes' : 'No'}</td></tr>
+                <tr><td>First question</td><td>{question.adaptiveTrace.is_first_question ? 'Yes' : 'No'}</td></tr>
+                <tr><td>Start difficulty</td><td>{question.adaptiveTrace.start_difficulty ?? '—'}</td></tr>
+                <tr><td>Instruction added to prompt</td><td>{question.adaptiveTrace.instruction || '—'}</td></tr>
+              </tbody>
+            </table>
+
+            <h3>Difficulty check</h3>
+            <p>Status: {question.difficultyCheck?.status ?? 'not_checked'}{question.difficultyCheck?.retries ? ` (${question.difficultyCheck.retries} retr${question.difficultyCheck.retries === 1 ? 'y' : 'ies'})` : ''}</p>
+            {!question.difficultyCheck?.attempts?.length ? (
+              <div className="admin-empty-state">No difficulty-checked attempts for this question.</div>
+            ) : (
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Attempt</th>
+                    <th>Question text</th>
+                    <th>Passed relevance</th>
+                    <th>Difficulty match</th>
+                    <th>Reason</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {question.difficultyCheck.attempts.map((row, index) => (
+                    <tr key={index}>
+                      <td>{row.attempt}</td>
+                      <td>{row.question}</td>
+                      <td>{row.passed_relevance === null ? '—' : row.passed_relevance ? 'Yes' : 'No'}</td>
+                      <td>{row.difficulty_match === null ? '—' : row.difficulty_match ? 'Yes' : 'No'}</td>
+                      <td>{row.reason || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </>
+        )}
+      </section>
+
+      <section className="admin-card">
         <h2>Judge verdicts</h2>
         {question.judgements.length === 0 ? (
           <div className="admin-empty-state">No judge attempts were logged for this question.</div>

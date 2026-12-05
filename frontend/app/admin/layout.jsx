@@ -1,3 +1,4 @@
+import '../../styles/App.css';
 import '../../styles/Admin.css';
 
 export const metadata = {

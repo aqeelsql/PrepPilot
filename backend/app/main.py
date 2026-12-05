@@ -13,6 +13,7 @@ from pymongo.errors import PyMongoError, ServerSelectionTimeoutError
 
 from .config import settings
 from .database import init_db
+from .shared import debug_audio
 from .shared.errors import AppError
 
 logging.basicConfig(
@@ -45,6 +46,7 @@ app.add_middleware(
 @app.on_event("startup")
 def on_startup():
     init_db()
+    debug_audio.warn_if_enabled()
     logger.info("GROQ_API_KEY  : %s", ("SET (len=%d)" % len(settings.GROQ_API_KEY)) if settings.GROQ_API_KEY else "NOT SET — LLM questions disabled")
     logger.info("GROQ_MODEL    : %s", settings.GROQ_MODEL)
     logger.info("DEEPGRAM_KEY  : %s", "SET" if settings.DEEPGRAM_API_KEY else "NOT SET — STT disabled")

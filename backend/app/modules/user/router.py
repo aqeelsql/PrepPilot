@@ -19,6 +19,21 @@ def login(payload: dict = Body(default={})):
     return service.login(payload)
 
 
+@auth_router.post("/google")
+def google_login(payload: dict = Body(default={})):
+    return service.google_login(payload)
+
+
+@auth_router.post("/verify-email")
+def verify_email(payload: dict = Body(default={})):
+    return service.verify_email(payload)
+
+
+@auth_router.post("/resend-verification")
+def resend_verification(payload: dict = Body(default={})):
+    return service.resend_verification(payload)
+
+
 @auth_router.get("/me")
 def get_me(current_user: dict = Depends(get_current_user)):
     return service.get_me(current_user)
@@ -45,6 +60,11 @@ def update_profile(payload: dict = Body(default={}), current_user: dict = Depend
 async def upload_avatar(current_user: dict = Depends(get_current_user), avatar: UploadFile = File(...)):
     file_bytes = await avatar.read()
     return service.upload_avatar(current_user, file_bytes, avatar.content_type or "")
+
+
+@user_router.delete("/avatar")
+def delete_avatar(current_user: dict = Depends(get_current_user)):
+    return service.delete_avatar(current_user)
 
 
 @user_router.get("/resume")

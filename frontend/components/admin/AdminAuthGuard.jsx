@@ -5,7 +5,9 @@ import { useRouter } from 'next/navigation';
 import api from '../../config/api';
 import AdminShell from './AdminShell';
 
-const getToken = () => (typeof window !== 'undefined' ? localStorage.getItem('token') || localStorage.getItem('prepPilot_token') : null);
+// Separate from the regular user's token (see config/api.js) — an admin
+// session is its own entity, not shared with any regular user session.
+const getToken = () => (typeof window !== 'undefined' ? localStorage.getItem('adminToken') : null);
 
 const AdminAuthGuard = ({ children }) => {
   const router = useRouter();

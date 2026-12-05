@@ -19,6 +19,12 @@ class UserRepository:
         return cls.collection().find_one({"email": (email or "").lower().strip()})
 
     @classmethod
+    def find_by_verification_token(cls, token):
+        if not token:
+            return None
+        return cls.collection().find_one({"emailVerificationToken": token})
+
+    @classmethod
     def create(cls, data):
         timestamp = now_utc()
         payload = {

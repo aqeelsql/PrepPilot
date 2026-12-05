@@ -31,6 +31,15 @@ export const AuthProvider = ({ children }) => {
   const [token, setToken] = useState(getStoredToken);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  // Server-rendered HTML always sees no localStorage, so starting
+  // isAuthenticated true/false based on token/user directly would mismatch
+  // the client's first hydration pass (real values, since the browser
+  // already has localStorage by then) — a classic Next.js hydration error.
+  // `mounted` starts false on every render pass (server and client alike)
+  // and only flips true after mount, so the very first client render still
+  // matches the server; isAuthenticated becomes accurate one tick later.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
 
   const clearError = () => setError(null);
 
@@ -70,13 +79,9 @@ export const AuthProvider = ({ children }) => {
     setError(null);
     try {
       const response = await api.post('/auth/register', { fullName, email, password });
-      const { token: newToken, user: newUser } = response.data;
-      localStorage.setItem('token', newToken);
-      localStorage.setItem('user', JSON.stringify(newUser));
-      localStorage.setItem('prepPilot_token', newToken);
-      setToken(newToken);
-      setUser(newUser);
-      return { success: true, message: response.data.message };
+      // No token/user yet — the account is unverified until the email link
+      // is clicked (see verifyEmail below).
+      return { success: true, message: response.data.message, verificationRequired: response.data.verificationRequired };
     } catch (err) {
       const message = authErrorMessage(err, 'Registration failed. Please try again.');
       setError(message);
@@ -107,6 +112,57 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
+  const googleLogin = async (idToken) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await api.post('/auth/google', { idToken });
+      const { token: newToken, user: newUser } = response.data;
+      localStorage.setItem('token', newToken);
+      localStorage.setItem('user', JSON.stringify(newUser));
+      localStorage.setItem('prepPilot_token', newToken);
+      setToken(newToken);
+      setUser(newUser);
+      return { success: true, message: response.data.message };
+    } catch (err) {
+      const message = authErrorMessage(err, 'Google sign-in failed. Please try again.');
+      setError(message);
+      return { success: false, message };
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const verifyEmail = async (token) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await api.post('/auth/verify-email', { token });
+      const { token: newToken, user: newUser } = response.data;
+      localStorage.setItem('token', newToken);
+      localStorage.setItem('user', JSON.stringify(newUser));
+      localStorage.setItem('prepPilot_token', newToken);
+      setToken(newToken);
+      setUser(newUser);
+      return { success: true, message: response.data.message };
+    } catch (err) {
+      const message = authErrorMessage(err, 'Verification failed. Please try again.');
+      setError(message);
+      return { success: false, message };
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const resendVerification = async (email) => {
+    try {
+      const response = await api.post('/auth/resend-verification', { email });
+      return { success: true, message: response.data.message };
+    } catch (err) {
+      return { success: false, message: authErrorMessage(err, 'Could not resend the verification email.') };
+    }
+  };
+
   const logout = async () => {
     try {
       await api.post('/auth/logout');
@@ -128,11 +184,14 @@ export const AuthProvider = ({ children }) => {
     });
   };
 
-  const isAuthenticated = !!token && !!user;
+  const isAuthenticated = mounted && !!token && !!user;
 
   return (
     <AuthContext.Provider
-      value={{ user, token, loading, error, isAuthenticated, register, login, logout, updateUser, clearError }}
+      value={{
+        user, token, loading, error, isAuthenticated,
+        register, login, googleLogin, verifyEmail, resendVerification, logout, updateUser, clearError,
+      }}
     >
       {children}
     </AuthContext.Provider>

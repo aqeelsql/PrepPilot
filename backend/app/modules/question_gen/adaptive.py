@@ -1,15 +1,21 @@
 """
-Adaptive difficulty: pick the next question's difficulty band (low/mid/high)
-from the candidate's recent Content scores, and turn that band into one
-instruction line appended to the question-generation prompt.
+Adaptive difficulty: always on. Pick the next question's difficulty band
+(low/mid/high) from the candidate's recent Content scores, turn that band
+into one instruction line appended to the question-generation prompt, and
+(for low/high) have the question judge verify the generated question
+actually matches that band — see question_gen/judge.py.
 
 Pure functions only — no DB, no network, no LLM calls. See
-docs/adaptive_difficulty.md for the full picture (modes, rollout, limits).
+docs/adaptive_difficulty.md for the full picture (the band rule, the
+difficulty check, retries, the stored trace, limits).
 
-Config is read live from the environment (not cached at import time), the
-same pattern question_gen/judge.py uses for QUESTION_JUDGE_ENABLED — so it
-can be flipped between sessions/tests without a restart. Invalid values
-silently fall back to the defaults below; this module never raises.
+Config (thresholds/window/wait/retries) is read live from the environment
+(not cached at import time), the same pattern question_gen/judge.py uses for
+QUESTION_JUDGE_ENABLED — so it can be adjusted between sessions/tests
+without a restart. Invalid values silently fall back to the defaults below;
+this module never raises. There is no on/off/shadow switch: fail-open
+(interview/service.py._adaptive_plan) is a safety fallback for errors or an
+unresolved pending score, not a configurable mode.
 """
 
 import os
@@ -23,15 +29,20 @@ _INSTRUCTIONS = {
     HIGH: "The candidate is strong. Ask a harder question with a trade-off, or probe deeper into their last answer.",
 }
 
+# What the question judge checks a LOW/HIGH-band question against (MID is
+# never checked — see judge.generate_checked_question).
+DIFFICULTY_DEFINITIONS = {
+    LOW: "a single concept, definition, guided or clarifying question. No multi-step scenario, no trade-off.",
+    HIGH: "a scenario, trade-off or deeper probe that needs reasoning and justification across more than one consideration.",
+}
+
 # First question: no score exists yet, so the band comes from the chosen
 # starting difficulty instead. Unknown/missing values default to Medium.
 START_DIFFICULTY_BAND = {"easy": LOW, "medium": MID, "hard": HIGH}
 DEFAULT_START_DIFFICULTY = "medium"
+START_DIFFICULTY_LABELS = {"easy": "Easy", "medium": "Medium", "hard": "Hard"}
 
 MAX_ANSWER_SUMMARY_CHARS = 300
-
-MODE_OFF, MODE_SHADOW, MODE_ON = "off", "shadow", "on"
-_MODES = (MODE_OFF, MODE_SHADOW, MODE_ON)
 
 
 def _env_float(name, default):
@@ -49,12 +60,6 @@ def _env_int(name, default):
         return default
 
 
-def mode():
-    """off (default) | shadow | on. Anything else (unset, typo) is off."""
-    value = (os.getenv("ADAPTIVE_MODE") or MODE_OFF).strip().lower()
-    return value if value in _MODES else MODE_OFF
-
-
 def low_threshold():
     return _env_float("ADAPTIVE_LOW", 50)
 
@@ -70,6 +75,10 @@ def window_size():
 def wait_seconds():
     value = _env_float("ADAPTIVE_WAIT_SECONDS", 2.0)
     return value if value >= 0 else 2.0
+
+
+def max_difficulty_retries():
+    return _env_int("ADAPTIVE_MAX_DIFFICULTY_RETRIES", 2)
 
 
 def start_difficulty_band(start_difficulty):
@@ -106,3 +115,40 @@ def build_adaptive_context(band, last_question=None, last_answer_summary=None):
     if last_answer_summary:
         lines.append(f"Candidate's last answer (summary): {_truncate(last_answer_summary)}")
     return "\n".join(lines)
+
+
+_BAND_PHRASE = {LOW: "simpler question", MID: "same level", HIGH: "harder question"}
+
+
+def wording(trace, difficulty_check):
+    """The one-line, user-facing sentence for a question's adaptive decision
+    — see docs/adaptive_difficulty.md. Pure function of the stored
+    `adaptive_trace` / `difficulty_check`; callers (interview screen, report,
+    admin) must show this text as-is, never recompute it themselves. None
+    for a question stored before this field existed (no trace at all)."""
+    if not trace:
+        return None
+
+    if trace.get("is_first_question"):
+        label = START_DIFFICULTY_LABELS.get(trace.get("start_difficulty"), START_DIFFICULTY_LABELS[DEFAULT_START_DIFFICULTY])
+        return f"Starting difficulty: {label} (your choice)."
+
+    if not trace.get("applied") or trace.get("average") is None:
+        return "Adaptive difficulty: same level (no score yet)."
+
+    band = trace.get("band")
+    pct = round(trace["average"])
+    base = f"Adaptive difficulty: {_BAND_PHRASE.get(band, 'same level')}, because your last answers averaged {pct}%."
+
+    status = (difficulty_check or {}).get("status")
+    if band != MID and status not in (None, "not_checked"):
+        if status == "passed":
+            base += " Difficulty check: passed (scenario question)." if band == HIGH else " Difficulty check: passed."
+        elif status == "passed_after_retry":
+            retries = (difficulty_check or {}).get("retries", 1)
+            base += f" Difficulty check: passed after {retries} {'retry' if retries == 1 else 'retries'}."
+        elif status == "mismatch_accepted":
+            base += " Difficulty check: not met, relevance was prioritised."
+        # "unavailable": no suffix — the judge's difficulty verdict failed
+        # open silently, same as if it had never been asked.
+    return base

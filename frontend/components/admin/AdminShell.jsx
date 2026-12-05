@@ -16,10 +16,10 @@ const NAV_ITEMS = [
 ];
 
 const logout = () => {
-  localStorage.removeItem('token');
-  localStorage.removeItem('user');
-  localStorage.removeItem('prepPilot_token');
-  localStorage.removeItem('prepPilot_user');
+  // Only the admin's own session — a regular user session open in the
+  // same browser (even the same account) must be unaffected.
+  localStorage.removeItem('adminToken');
+  localStorage.removeItem('adminUser');
 };
 
 const AdminShell = ({ admin, children }) => {

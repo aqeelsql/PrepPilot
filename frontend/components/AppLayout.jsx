@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
 import NavLink from './NavLink';
@@ -105,13 +106,13 @@ const AppLayout = ({ children }) => {
           Credits: {credits}
         </div>
 
-        <div className="sidebar-user">
+        <Link href="/settings/profile" className="sidebar-user" aria-label="Go to settings">
           <UserAvatar user={parsedUser} />
           <div>
             <strong>{name}</strong>
             <span>{email}</span>
           </div>
-        </div>
+        </Link>
 
         <button className="logout-button" onClick={handleLogout}>
           Logout

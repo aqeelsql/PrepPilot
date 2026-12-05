@@ -10,6 +10,7 @@ from ...shared import scoring_constants as K
 from ...shared.errors import BadRequestError, ConflictError, NotFoundError
 from ...shared.utils import iso_date, now_utc, object_id, paginate
 from ..interview import service as interview_service
+from ..question_gen import adaptive
 from . import repository
 
 MAX_PAGE_SIZE = 100
@@ -370,6 +371,12 @@ def _question_view(question):
         "disabled": bool(question.get("disabled", False)),
         "flagged": bool(question.get("flagged", False)),
         "createdAt": iso_date(question.get("createdAt")),
+        # Adaptive difficulty (read-only; see question_gen/adaptive.py). Null
+        # on a question stored before this feature existed.
+        "adaptiveBand": question.get("adaptiveBand"),
+        "adaptiveTrace": question.get("adaptiveTrace"),
+        "difficultyCheck": question.get("difficultyCheck"),
+        "adaptiveNote": adaptive.wording(question.get("adaptiveTrace"), question.get("difficultyCheck")),
     }
 
 
@@ -483,6 +490,7 @@ def get_scoring_config():
         "criticalComponentThreshold": K.CRITICAL_COMPONENT_THRESHOLD,
         "paceRange": {"low": K.PACE_WPM_LOW, "high": K.PACE_WPM_HIGH},
         "offTopicContentCap": K.OFF_TOPIC_CONTENT_CAP,
+        "gatedOverallValue": K.GATED_OVERALL_VALUE,
     }
 
 

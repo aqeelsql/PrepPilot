@@ -204,6 +204,17 @@ p {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: #fbfdfb;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.sidebar-user:hover,
+.sidebar-user:focus-visible {
+  background: var(--color-green-soft);
+  border-color: var(--primary);
+  outline: none;
 }
 
 .sidebar-user strong,
@@ -296,6 +307,65 @@ p {
   width: 92px;
   height: 92px;
   font-size: 26px;
+}
+
+.avatar-edit {
+  position: relative;
+  width: fit-content;
+}
+
+.avatar--editable {
+  position: relative;
+}
+
+.avatar-edit__icon {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(16, 35, 31, 0.55);
+  color: #ffffff;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.avatar-edit:hover .avatar-edit__icon,
+.avatar--editable[aria-expanded='true'] .avatar-edit__icon {
+  opacity: 1;
+}
+
+.avatar-edit__menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 10;
+  min-width: 160px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 12px 28px rgba(16, 35, 31, 0.16);
+}
+
+.avatar-edit__option {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.avatar-edit__option:hover {
+  background: var(--color-green-soft);
+}
+
+.avatar-edit__option--danger {
+  color: var(--danger);
 }
 
 .logout-button,
@@ -900,7 +970,8 @@ select:focus {
 }
 
 .upload-zone input,
-.avatar-upload input {
+.avatar-upload input,
+.avatar-edit input {
   display: none;
 }
 
@@ -1041,11 +1112,24 @@ select:focus {
 .tips-panel,
 .no-hints-banner,
 .metric-strip,
-.feedback-box {
+.feedback-box,
+.summary-weaknesses {
   padding: 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: #f8fcf9;
+}
+
+.summary-weaknesses {
+  margin-top: 16px;
+}
+
+.summary-weaknesses .eyebrow {
+  margin: 0 0 10px;
+}
+
+.summary-weaknesses p:not(.eyebrow):not(.muted) {
+  margin: 8px 0 0;
 }
 
 .tips-panel p {
@@ -2075,4 +2159,37 @@ select:focus {
   display: block;
   height: 100%;
   background: #02a95c;
+}
+
+/* "Export PDF" = window.print(); the person picks "Save as PDF" as the
+   print destination. Only the report content should end up on the page. */
+@media print {
+  .app-sidebar,
+  .topbar,
+  .no-print {
+    display: none !important;
+  }
+
+  .app-main,
+  .page-content {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    overflow: visible !important;
+  }
+
+  .screen-stack {
+    gap: 16px;
+  }
+
+  .panel,
+  .stat-card,
+  .accordion-item {
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+
+  .accordion-list {
+    page-break-inside: auto;
+  }
 }

@@ -76,6 +76,9 @@ POSTURE_FLAGS_PER_MIN_GOOD_BAD = (0.0, 2.0)
 # ---- combined scores (each set must sum to 1.0; asserted in tests) --------
 CONTENT_WEIGHTS = {"relevance": 0.40, "correctness": 0.35, "completeness": 0.25}
 OFF_TOPIC_CONTENT_CAP = 25  # off_topic or relevance <= 1 => Content <= this
+# Overall for a gated answer (content_zero / off_topic / non_answer — see
+# score_answer). Communication/Confidence are unaffected and stay visible.
+GATED_OVERALL_VALUE = 0.0
 
 COMMUNICATION_WEIGHTS = {
     "s_fill": 0.20,

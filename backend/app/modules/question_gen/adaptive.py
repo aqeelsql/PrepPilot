@@ -133,12 +133,21 @@ def wording(trace, difficulty_check):
         label = START_DIFFICULTY_LABELS.get(trace.get("start_difficulty"), START_DIFFICULTY_LABELS[DEFAULT_START_DIFFICULTY])
         return f"Starting difficulty: {label} (your choice)."
 
-    if not trace.get("applied") or trace.get("average") is None:
+    if not trace.get("applied"):
         return "Adaptive difficulty: same level (no score yet)."
 
     band = trace.get("band")
-    pct = round(trace["average"])
-    base = f"Adaptive difficulty: {_BAND_PHRASE.get(band, 'same level')}, because your last answers averaged {pct}%."
+    phrase = _BAND_PHRASE.get(band, "same level")
+    if trace.get("average") is None:
+        # No evaluated answer yet to average — band fell back to the
+        # session's start-difficulty band (see _adaptive_plan), which is
+        # not necessarily "mid". Still name the real band, just without a
+        # percentage to back it; the difficulty-check suffix below still
+        # applies the same way.
+        base = f"Adaptive difficulty: {phrase} (no score yet)."
+    else:
+        pct = round(trace["average"])
+        base = f"Adaptive difficulty: {phrase}, because your last answers averaged {pct}%."
 
     status = (difficulty_check or {}).get("status")
     if band != MID and status not in (None, "not_checked"):

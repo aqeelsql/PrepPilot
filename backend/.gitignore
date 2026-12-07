@@ -7,3 +7,6 @@ __pycache__/
 venv/
 uploads/
 .debug-audio/
+scripts/voice_eval/.venv/
+scripts/voice_eval/data/
+scripts/voice_eval/reports/

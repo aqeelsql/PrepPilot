@@ -270,9 +270,27 @@ class WordingTests(unittest.TestCase):
         text = adaptive.wording(self._trace(is_first_question=True, start_difficulty="medium"), None)
         self.assertEqual(text, "Starting difficulty: Medium (your choice).")
 
-    def test_not_applied_or_no_score_yet(self):
+    def test_not_applied_is_generic_no_score_yet(self):
         self.assertEqual(adaptive.wording(self._trace(applied=False), None), "Adaptive difficulty: same level (no score yet).")
-        self.assertEqual(adaptive.wording(self._trace(applied=True, average=None), None), "Adaptive difficulty: same level (no score yet).")
+
+    def test_no_average_still_names_the_real_band(self):
+        """Regression: when there's no evaluated answer yet to average, band
+        falls back to the session's start-difficulty band (see
+        interview/service.py's _adaptive_plan) — which can be low or high,
+        not just mid. The wording must name that real band, not always
+        say "same level"."""
+        self.assertEqual(
+            adaptive.wording(self._trace(applied=True, average=None, band=adaptive.LOW), None),
+            "Adaptive difficulty: simpler question (no score yet).",
+        )
+        self.assertEqual(
+            adaptive.wording(self._trace(applied=True, average=None, band=adaptive.HIGH), None),
+            "Adaptive difficulty: harder question (no score yet).",
+        )
+        self.assertEqual(
+            adaptive.wording(self._trace(applied=True, average=None, band=adaptive.MID), None),
+            "Adaptive difficulty: same level (no score yet).",
+        )
 
     def test_low_band_passed(self):
         trace = self._trace(band=adaptive.LOW, average=38)

@@ -743,6 +743,18 @@ const InterviewSession = () => {
       onStatus: (status) => {
         if (!isTutor) return;
         setVisionStatus(status);
+        // Nudges are one-shot events (see onNudge above) with no expiry of
+        // their own, so a stale "adjust your position" / "look at the
+        // camera" can keep showing after the live badge already reads
+        // fine again — drop it the moment the condition it warned about
+        // clears, instead of waiting for 4 newer items to push it out.
+        if (!status.postureFlagged || status.eyeContact) {
+          setLiveFeedback((current) => current.filter((item) => {
+            if (!status.postureFlagged && item.issue === 'posture_drift') return false;
+            if (status.eyeContact && item.issue === 'gaze_away') return false;
+            return true;
+          }));
+        }
       },
     });
     visionTrackerRef.current = tracker;

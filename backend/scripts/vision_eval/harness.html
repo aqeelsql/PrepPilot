@@ -1,0 +1,113 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>vision eval harness</title></head>
+<body>
+<canvas id="canvas"></canvas>
+<script type="importmap">
+{"imports": {"@mediapipe/tasks-vision": "/mediapipe/vision_bundle.mjs"}}
+</script>
+<script type="module">
+// Imports the REAL, unmodified main-repo files, served read-only by
+// harness_server.py — never copied, never edited. The real model, the
+// real thresholds, the real geometry functions.
+import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
+import * as C from '/vision-lib/visionConstants.js';
+import { blendshapeScore, faceBoundingBox } from '/vision-lib/landmarkGeometry.js';
+
+let landmarker = null;
+let frameCounter = 0;
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+window.initLandmarker = async (delegate) => {
+  // Same options as visionSessionTracker.js's getFaceLandmarker() — VIDEO
+  // mode (the app never uses IMAGE mode), blendshapes + the transformation
+  // matrix on, one face. detectForVideo() accepts an HTMLCanvasElement
+  // directly (ImageSource = TexImageSource), so a still image drawn to a
+  // canvas needs no video-element workaround.
+  const filesetResolver = await FilesetResolver.forVisionTasks('/models/wasm');
+  landmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
+    baseOptions: { modelAssetPath: '/models/face_landmarker.task', delegate: delegate || 'CPU' },
+    runningMode: 'VIDEO',
+    outputFaceBlendshapes: true,
+    outputFacialTransformationMatrixes: true,
+    numFaces: 1,
+  });
+  return true;
+};
+
+async function drawToCanvas(dataUrl, scale, offsetXRatio, offsetYRatio, occlusionRatio, darkness) {
+  const img = new Image();
+  await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = dataUrl; });
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.save();
+  // Part C (posture-drift known-input test): shift/scale the drawn image by
+  // a known amount so the REAL faceBoundingBox() drift this produces can be
+  // compared against the amount actually applied.
+  const s = scale ?? 1;
+  const dx = (offsetXRatio ?? 0) * canvas.width;
+  const dy = (offsetYRatio ?? 0) * canvas.height;
+  ctx.translate(canvas.width / 2 + dx, canvas.height / 2 + dy);
+  ctx.scale(s, s);
+  ctx.translate(-canvas.width / 2, -canvas.height / 2);
+  ctx.drawImage(img, 0, 0);
+  ctx.restore();
+
+  // Part D (robustness): darken the WHOLE frame, then an occlusion patch —
+  // applied after the transform above so occlusion size is a fraction of
+  // the original face image, not of the shifted/scaled canvas.
+  if (typeof darkness === 'number' && darkness < 1) {
+    ctx.fillStyle = `rgba(0,0,0,${1 - darkness})`;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  if (occlusionRatio) {
+    const side = Math.sqrt(occlusionRatio) * Math.min(canvas.width, canvas.height);
+    const ox = (canvas.width - side) / 2;
+    const oy = (canvas.height - side) / 2;
+    ctx.fillStyle = 'rgb(90,90,90)';
+    ctx.fillRect(ox, oy, side, side);
+  }
+}
+
+window.classifyImage = async (dataUrl, options = {}) => {
+  await drawToCanvas(dataUrl, options.scale, options.offsetXRatio, options.offsetYRatio, options.occlusionRatio, options.darkness);
+  const t0 = performance.now();
+  frameCounter += 1;
+  let result;
+  try {
+    result = landmarker.detectForVideo(canvas, frameCounter * 33);
+  } catch (error) {
+    return { faceFound: false, processingMs: performance.now() - t0, error: String(error) };
+  }
+  const processingMs = performance.now() - t0;
+
+  const landmarks = result?.faceLandmarks?.[0];
+  const blendshapes = result?.faceBlendshapes?.[0]?.categories;
+  if (!landmarks || !blendshapes) {
+    return { faceFound: false, processingMs };
+  }
+
+  // Exactly visionSessionTracker.js's _sample(): same blendshape names,
+  // same averaging, same threshold comparison (C.EYE_BLINK_THRESHOLD /
+  // C.SMILE_THRESHOLD imported from the real, unmodified constants file).
+  const blinkScore = (blendshapeScore(blendshapes, 'eyeBlinkLeft') + blendshapeScore(blendshapes, 'eyeBlinkRight')) / 2;
+  const smileScore = (blendshapeScore(blendshapes, 'mouthSmileLeft') + blendshapeScore(blendshapes, 'mouthSmileRight')) / 2;
+  const bbox = faceBoundingBox(landmarks);
+
+  return {
+    faceFound: true,
+    processingMs,
+    blinkScore,
+    smileScore,
+    eyesClosed: blinkScore > C.EYE_BLINK_THRESHOLD,
+    smiling: smileScore > C.SMILE_THRESHOLD,
+    bbox,
+  };
+};
+
+window.__harnessLoaded = true;
+</script>
+</body>
+</html>

@@ -1040,7 +1040,7 @@ def get_report(user, session_id):
         "nervousnessSubscores": _vision_field(session, "nervousnessSubscores"),
         # Per-answer camera episodes summed over the session; null without camera.
         "visionEvents": session.get("visionEvents"),
-        "emotionDistribution": session.get("emotionDistribution", {"neutral": 40, "confident": 35, "nervous": 20, "stressed": 5}),
+        "emotionDistribution": _vision_field(session, "emotionDistribution"),
         # Real per-answer wpm (from Track 2) where it was measured; omitted
         # (not faked) for answers that never had audio to analyze.
         "speechPacePerQuestion": [{"question": item["question"], "wpm": item["wpm"]} for item in breakdown if item["wpm"] is not None],

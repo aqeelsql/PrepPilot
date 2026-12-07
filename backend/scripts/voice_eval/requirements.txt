@@ -1,0 +1,15 @@
+# Separate venv only (backend/scripts/voice_eval/.venv) — never installed
+# into the app's own backend/.venv, never added to backend/requirements.txt.
+# Tested against Python 3.12 (the app's own 3.14 venv currently runs an
+# experimental MinGW-built numpy; 3.12 has normal prebuilt wheels for all
+# of these).
+jiwer==4.0.0
+numpy==2.5.5
+soundfile==0.14.0
+matplotlib==3.11.2
+datasets==5.2.0
+playwright==1.65.3
+websockets==17.4
+requests==2.34.2
+scipy==1.18.1
+pymongo==4.7.3

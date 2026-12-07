@@ -1,0 +1,13 @@
+# Separate venv only (preppilot-vision-eval/.venv). Never touches the main
+# repo's backend/.venv or its requirements.txt. Tested on Python 3.12
+# (matches the voice evaluation's venv — the main repo's own 3.14 venv runs
+# an experimental MinGW numpy build, avoided here the same way).
+numpy==2.5.5
+scipy==1.18.1
+scikit-learn==1.7.2
+matplotlib==3.11.2
+datasets==5.2.0
+Pillow==11.0.0
+playwright==1.65.3
+requests==2.34.2
+pymongo==4.7.3

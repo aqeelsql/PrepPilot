@@ -136,7 +136,8 @@ exported PDF / shared report:
 - Mid band (never checked): `Adaptive difficulty: same level, because your last answers averaged 62%.`
 - After a retry: `... Difficulty check: passed after 1 retry.`
 - Mismatch accepted: `... Difficulty check: not met, relevance was prioritised.`
-- No valid score yet, or adaptation not applied (fail-open): `Adaptive difficulty: same level (no score yet).`
+- Adaptation not applied at all (fail-open): `Adaptive difficulty: same level (no score yet).`
+- No valid score yet, but a band was still chosen from the session's start difficulty (e.g. Low because start difficulty was Easy): `Adaptive difficulty: simpler question (no score yet).` — names the real band, never flattened to "same level".
 
 The admin question detail view additionally shows the full trace and the
 table of every judged attempt (including a rejected first attempt), for

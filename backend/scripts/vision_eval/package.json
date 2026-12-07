@@ -1,0 +1,8 @@
+{
+  "name": "preppilot-vision-eval",
+  "private": true,
+  "description": "Only installs @mediapipe/tasks-vision (pinned to the exact version the main repo currently has installed) so harness.html can run the real FaceLandmarker runtime. Never touches the main repo's node_modules or package.json.",
+  "dependencies": {
+    "@mediapipe/tasks-vision": "0.10.14"
+  }
+}

@@ -1,0 +1,15 @@
+# Downloaded datasets and the Python/Node toolchains — never the results.
+data/
+.venv/
+node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Never commit a secret, even by accident.
+.env
+
+# backend/.gitignore's repo-wide `*.log` rule would otherwise swallow
+# run.log inside a results folder — but the results are the deliverable
+# here, never to be ignored (unlike every other .log in this harness).
+!reports/**/*.log
